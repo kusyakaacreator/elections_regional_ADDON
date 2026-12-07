@@ -21,7 +21,7 @@ public final class RegionalAddonEvents {
     @SubscribeEvent
     public static void onScreenRender(ScreenEvent.Render.Post event) {
         Screen screen = event.getScreen();
-        if (!isElectionMenu(screen)) return;
+        if (!isElectionMenu(screen) || !hasElectionAccess(screen)) return;
 
         int buttonWidth = Math.min(250, screen.width - 24);
         int x = (screen.width - buttonWidth) / 2;
@@ -39,7 +39,7 @@ public final class RegionalAddonEvents {
     @SubscribeEvent
     public static void onMouseButtonPressed(ScreenEvent.MouseButtonPressed.Pre event) {
         Screen screen = event.getScreen();
-        if (!isElectionMenu(screen) || event.getButton() != 0) return;
+        if (!isElectionMenu(screen) || event.getButton() != 0 || !hasElectionAccess(screen)) return;
 
         int buttonWidth = Math.min(250, screen.width - 24);
         int x = (screen.width - buttonWidth) / 2;
@@ -50,6 +50,42 @@ public final class RegionalAddonEvents {
 
         event.setCanceled(true);
         Minecraft.getInstance().setScreen(new RegionalMapScreen(screen));
+    }
+
+
+    /**
+     * The regional map is an election viewer, not a pre-election menu item.
+     * Spectators may open it while watching another country's live campaign;
+     * saved results remain available after a campaign has ended.
+     */
+    private static boolean hasElectionAccess(Screen screen) {
+        try {
+            Class<?> events = Class.forName("dev.kusyaka.elections_mod.client.ClientEvents");
+            if (readStaticBoolean(events, "electionActive")
+                    || readStaticBoolean(events, "parliamentaryElectionActive")
+                    || readStaticBoolean(events, "spectatingElection")) {
+                return true;
+            }
+            Object directory = events.getField("partyDirectory").get(null);
+            if (directory instanceof net.minecraft.nbt.CompoundTag tag) {
+                return !tag.getString("latestPresidentialDate").isBlank()
+                        || !tag.getString("latestParliamentaryDate").isBlank()
+                        || !tag.getList("candidateHistory", 10).isEmpty()
+                        || !tag.getList("parliamentaryResults", 10).isEmpty();
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // Safe when the compatible main mod is not loaded.
+        }
+        return false;
+    }
+
+    private static boolean readStaticBoolean(Class<?> type, String fieldName) {
+        try {
+            Object value = type.getField(fieldName).get(null);
+            return value instanceof Boolean flag && flag;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return false;
+        }
     }
 
     private static boolean isElectionMenu(Screen screen) {

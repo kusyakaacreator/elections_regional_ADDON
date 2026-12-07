@@ -13,5 +13,5 @@ if errorlevel 1 exit /b 1
 call gradlew.bat build --no-daemon
 if errorlevel 1 exit /b 1
 echo.
-echo Build complete: build\libs\regional_elections-0.3.4.jar
+echo Build complete: build\libs\regional_elections-0.3.5.jar
 endlocal

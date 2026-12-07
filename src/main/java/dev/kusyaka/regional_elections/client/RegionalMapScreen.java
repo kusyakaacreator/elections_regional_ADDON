@@ -81,7 +81,7 @@ public final class RegionalMapScreen extends Screen {
     private int selectedRegionId = -1;
     private int selectedCityId = -1;
     private int cityListScroll;
-    private double zoom = 1.0D;
+    private double zoom = 0.88D;
     private double panX;
     private double panY;
     private boolean draggingMap;
@@ -473,7 +473,7 @@ public final class RegionalMapScreen extends Screen {
         selectedRegionId = -1;
         selectedCityId = -1;
         cityListScroll = 0;
-        zoom = 1.0D;
+        zoom = 0.88D;
         panX = 0;
         panY = 0;
 
@@ -1158,9 +1158,11 @@ public final class RegionalMapScreen extends Screen {
         if (insideMap(mouseX, mouseY) && mapData != null) {
             MapViewport viewport = mapViewport();
             MapTransform before = mapTransform(viewport.x(), viewport.y(), viewport.width(), viewport.height());
-            double imageX = Mth.clamp((mouseX - before.x()) / (double) before.width(), 0.0D, 1.0D);
-            double imageY = Mth.clamp((mouseY - before.y()) / (double) before.height(), 0.0D, 1.0D);
-            double nextZoom = Mth.clamp(zoom * (delta > 0 ? 1.15D : 1.0D / 1.15D), 1.0D, 4.0D);
+            // Preserve the geographic point under the cursor while zooming.
+            // Raw image coordinates avoid jumps when the cursor is near viewport edges.
+            double imageX = (mouseX - before.x()) / (double) before.width();
+            double imageY = (mouseY - before.y()) / (double) before.height();
+            double nextZoom = Mth.clamp(zoom * (delta > 0 ? 1.15D : 1.0D / 1.15D), 0.65D, 4.0D);
             if (Math.abs(nextZoom - zoom) > 0.0001D) {
                 zoom = nextZoom;
                 double fit = Math.min(viewport.width() / (double) mapData.width(), viewport.height() / (double) mapData.height());
