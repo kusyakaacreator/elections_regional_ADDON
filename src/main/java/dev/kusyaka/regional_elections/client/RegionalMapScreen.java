@@ -1,5 +1,6 @@
 package dev.kusyaka.regional_elections.client;
 
+import dev.kusyaka.regional_elections.RegionalNationState;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -65,6 +66,7 @@ public final class RegionalMapScreen extends Screen {
     private double lastDragX;
     private double lastDragY;
     private int ticksSinceRefresh;
+    private int nationCheckTicks;
     private final Map<String, List<Result>> resultCache = new HashMap<>();
     private final Map<String, ResourceLocation> portraitTextureCache = new HashMap<>();
     private final Map<String, Integer> candidateColorCache = new HashMap<>();
@@ -142,10 +144,16 @@ public final class RegionalMapScreen extends Screen {
                 }
             }
             if (nation.isBlank()) {
-                Object directory = events.getField("partyDirectory").get(null);
-                if (directory != null) {
-                    Object value = directory.getClass().getMethod("getString", String.class).invoke(directory, "nation");
-                    if (value != null) nation = String.valueOf(value);
+                // Prefer the authoritative nation synchronized from the live server profile.
+                // Use the main mod's directory only as a startup fallback before the first packet.
+                if (RegionalNationState.hasReceived()) {
+                    if (RegionalNationState.profileComplete()) nation = RegionalNationState.nation();
+                } else {
+                    Object directory = events.getField("partyDirectory").get(null);
+                    if (directory != null) {
+                        Object value = directory.getClass().getMethod("getString", String.class).invoke(directory, "nation");
+                        if (value != null) nation = String.valueOf(value);
+                    }
                 }
             }
         } catch (ReflectiveOperationException ignored) { }
@@ -287,13 +295,18 @@ public final class RegionalMapScreen extends Screen {
     @Override
     public void tick() {
         super.tick();
+        // Check the live profile frequently so a country switch in the world is reflected
+        // without reopening this screen. The expensive candidate refresh remains throttled.
+        nationCheckTicks++;
+        if (nationCheckTicks >= 5) {
+            nationCheckTicks = 0;
+            NationContext context = readNationContext();
+            if (!context.key().equals(selectedNationKey)) loadCountryMap(context);
+        }
+
         ticksSinceRefresh++;
         if (ticksSinceRefresh >= 40) {
             ticksSinceRefresh = 0;
-            NationContext context = readNationContext();
-            if (!context.key().equals(selectedNationKey)) {
-                loadCountryMap(context);
-            }
             if (refreshCandidates()) {
                 resultCache.clear();
                 if (mapData != null) {
@@ -344,10 +357,12 @@ public final class RegionalMapScreen extends Screen {
         drawMapBackground(g, x, y, w, h);
         if (mapData == null || regionIdMask == null || coloredMapLocation == null) {
             String message = selectedNationKey.isBlank()
-                    ? "Не удалось определить страну из профиля Elections Mod"
-                    : "Карта для страны «" + selectedNationName + "» пока не подготовлена";
+                    ? "Ожидание данных о выбранной стране…"
+                    : "Карта для этой страны ещё не сделана";
             g.drawCenteredString(font, font.plainSubstrByWidth(message, w - 24), x + w / 2, y + h / 2 - 8, 0xFFF1F5F7);
-            g.drawCenteredString(font, "Карта появится после добавления геоданных этой страны", x + w / 2, y + h / 2 + 12, 0xFF9FB5C0);
+            String detail = selectedNationKey.isBlank() ? "Проверьте, что профиль Elections Mod создан"
+                    : "Страна: " + selectedNationName;
+            g.drawCenteredString(font, font.plainSubstrByWidth(detail, w - 24), x + w / 2, y + h / 2 + 12, 0xFF9FB5C0);
             g.disableScissor();
             return;
         }

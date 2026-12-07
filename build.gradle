@@ -6,7 +6,7 @@ plugins {
 }
 
 group = 'dev.kusyaka'
-version = '0.3.2'
+version = '0.3.3'
 base.archivesName = 'regional_elections'
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
