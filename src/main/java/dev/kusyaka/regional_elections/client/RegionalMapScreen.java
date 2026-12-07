@@ -56,6 +56,8 @@ public final class RegionalMapScreen extends Screen {
             0xFFE58B4C, 0xFF8799E3, 0xFFB5A642, 0xFF6FA1A1
     };
     private static final DateTimeFormatter ELECTION_DATE_FORMAT = DateTimeFormatter.ofPattern("dd.MM.uuuu", Locale.ROOT);
+    private static final double MIN_ZOOM = 0.88D;
+    private static final double MAX_ZOOM = 4.0D;
 
     private final Screen parent;
     private String selectedNationKey = "";
@@ -81,7 +83,7 @@ public final class RegionalMapScreen extends Screen {
     private int selectedRegionId = -1;
     private int selectedCityId = -1;
     private int cityListScroll;
-    private double zoom = 0.88D;
+    private double zoom = MIN_ZOOM;
     private double panX;
     private double panY;
     private boolean draggingMap;
@@ -473,7 +475,7 @@ public final class RegionalMapScreen extends Screen {
         selectedRegionId = -1;
         selectedCityId = -1;
         cityListScroll = 0;
-        zoom = 0.88D;
+        zoom = MIN_ZOOM;
         panX = 0;
         panY = 0;
 
@@ -634,12 +636,12 @@ public final class RegionalMapScreen extends Screen {
         int mapY = viewport.y();
         int mapW = viewport.width();
         int mapH = viewport.height();
-        int infoX = mapX + mapW + 12;
+        int infoX = mapX + mapW + 8;
         g.fill(mapX, mapY, mapX + mapW, mapY + mapH, 0xFF101B26);
-        g.fill(infoX, mapY, width - 24, mapY + mapH, 0xFF101B26);
+        g.fill(infoX, mapY, width - 12, mapY + mapH, 0xFF101B26);
 
         drawMap(g, mapX, mapY, mapW, mapH, mouseX, mouseY);
-        drawInfoPanel(g, infoX, mapY, width - 24 - infoX, mapH);
+        drawInfoPanel(g, infoX, mapY, width - 12 - infoX, mapH);
 
         g.drawString(font, "ЛКМ — область/город   •   Колесо — масштаб к курсору   •   Средняя кнопка — перемещение", left + 14, bottom - 10, 0xFF718894, false);
         super.render(g, mouseX, mouseY, partialTick);
@@ -661,18 +663,21 @@ public final class RegionalMapScreen extends Screen {
         }
 
         MapTransform transform = mapTransform(x, y, w, h);
-        g.blit(coloredMapLocation, transform.x(), transform.y(), 0, 0, 0,
-                transform.width(), transform.height(), mapData.width(), mapData.height());
+        // Use the scaled blit overload: destination dimensions are separate from
+        // the complete source rectangle. Passing transform.width/height as the
+        // source rectangle cropped the top-left of the map and made zooming look tiled.
+        g.blit(coloredMapLocation, transform.x(), transform.y(), transform.width(), transform.height(),
+                0.0F, 0.0F, mapData.width(), mapData.height(), mapData.width(), mapData.height());
         if (outlineLocation != null) {
-            g.blit(outlineLocation, transform.x(), transform.y(), 0, 0, 0,
-                    transform.width(), transform.height(), mapData.width(), mapData.height());
+            g.blit(outlineLocation, transform.x(), transform.y(), transform.width(), transform.height(),
+                    0.0F, 0.0F, mapData.width(), mapData.height(), mapData.width(), mapData.height());
         }
 
         for (City city : mapData.cities()) {
             // Auxiliary settlements appear only after zoom-in; administrative seats stay visible.
             if ("TOWN".equals(city.mapRole()) && zoom < 1.35D) continue;
-            int cityX = transform.x() + (int) Math.round((city.x() / (double) mapData.width()) * transform.width());
-            int cityY = transform.y() + (int) Math.round((city.y() / (double) mapData.height()) * transform.height());
+            int cityX = cityScreenX(city, transform);
+            int cityY = cityScreenY(city, transform);
             if (cityX < x - 20 || cityX > x + w + 20 || cityY < y - 30 || cityY > y + h + 8) continue;
             boolean selected = city.id() == selectedCityId;
             boolean hovered = mouseX >= cityX - 10 && mouseX <= cityX + 10
@@ -751,6 +756,17 @@ public final class RegionalMapScreen extends Screen {
         int drawX = x + (w - drawW) / 2 + (int) Math.round(panX);
         int drawY = y + (h - drawH) / 2 + (int) Math.round(panY);
         return new MapTransform(drawX, drawY, drawW, drawH);
+    }
+
+    /** Pixel-accurate marker coordinates shared by drawing and hit testing. */
+    private int cityScreenX(City city, MapTransform transform) {
+        int sourceX = Mth.clamp(city.x(), 0, mapData.width() - 1);
+        return transform.x() + (int) Math.round(sourceX * (transform.width() / (double) mapData.width()));
+    }
+
+    private int cityScreenY(City city, MapTransform transform) {
+        int sourceY = Mth.clamp(city.y(), 0, mapData.height() - 1);
+        return transform.y() + (int) Math.round(sourceY * (transform.height() / (double) mapData.height()));
     }
 
     private void drawInfoPanel(GuiGraphics g, int x, int y, int w, int h) {
@@ -948,12 +964,12 @@ public final class RegionalMapScreen extends Screen {
         for (Region region : mapData.regions()) {
             List<Result> results = resultsFor("region:" + region.id());
             signature.append('R').append(region.id()).append(':')
-                    .append(results.isEmpty() ? "-" : results.get(0).candidate().id()).append(';');
+                    .append(results.isEmpty() ? "-" : results.get(0).candidate().id() + "@" + Integer.toHexString(candidateColor(results.get(0).candidate()))).append(';');
         }
         for (City city : mapData.cities()) {
             List<Result> results = cityResults(city);
             signature.append('C').append(city.id()).append(':')
-                    .append(results.isEmpty() ? "-" : results.get(0).candidate().id()).append(';');
+                    .append(results.isEmpty() ? "-" : results.get(0).candidate().id() + "@" + Integer.toHexString(candidateColor(results.get(0).candidate()))).append(';');
         }
         return signature.toString();
     }
@@ -979,8 +995,9 @@ public final class RegionalMapScreen extends Screen {
         return regionColors[regionIndex];
     }
 
+    /** One canonical colour source for the standings, map regions and city markers. */
     private int candidateColor(Candidate candidate) {
-        String cacheKey = candidate.id() + ":" + candidate.colorIndex();
+        String cacheKey = selectedElectionKind.name() + ":" + candidate.id() + ":" + candidate.party() + ":" + candidate.colorIndex();
         return candidateColorCache.computeIfAbsent(cacheKey, key -> {
             if (selectedElectionKind == ElectionKind.PARLIAMENT && candidate.colorIndex() >= 0) {
                 return PARLIAMENT_COLORS[Math.floorMod(candidate.colorIndex(), PARLIAMENT_COLORS.length)];
@@ -1060,8 +1077,8 @@ public final class RegionalMapScreen extends Screen {
                 City nearestCity = null;
                 double nearestDistance = 100.0D;
                 for (City city : mapData.cities()) {
-                    int px = transform.x() + (int) Math.round((city.x() / (double) mapData.width()) * transform.width());
-                    int py = transform.y() + (int) Math.round((city.y() / (double) mapData.height()) * transform.height());
+                    int px = cityScreenX(city, transform);
+                    int py = cityScreenY(city, transform);
                     double iconHeight = city.mapRole().startsWith("REGIONAL_CENTER") ? 17.0D : 14.0D;
                     double dx = mouseX - px;
                     double dy = mouseY - (py - iconHeight / 2.0D);
@@ -1093,8 +1110,8 @@ public final class RegionalMapScreen extends Screen {
         }
 
         if (mapData != null && selectedRegionId >= 0) {
-            int infoX = viewport.x() + viewport.width() + 12;
-            int infoW = width - 24 - infoX;
+            int infoX = viewport.x() + viewport.width() + 8;
+            int infoW = width - 12 - infoX;
             if (mouseX >= infoX && mouseX <= infoX + infoW) {
                 Region region = mapData.regions().get(selectedRegionId);
                 List<City> cities = citiesForRegion(region);
@@ -1113,12 +1130,19 @@ public final class RegionalMapScreen extends Screen {
     }
 
     private MapViewport mapViewport() {
-        int mapX = 24;
-        int mapY = 64;
-        int panelBottom = height - 24;
-        int rightW = Math.min(300, Math.max(235, width / 4));
-        int mapW = Math.max(180, width - mapX - rightW - 36);
-        return new MapViewport(mapX, mapY, mapW, panelBottom - mapY);
+        // Minecraft's GUI scale 2/3/4 reduces the logical screen dimensions.
+        // Keep both columns inside the available width instead of enforcing a
+        // 235px info panel that used to push/crop the map on smaller interfaces.
+        int margin = 12;
+        int mapX = margin;
+        int mapY = height < 230 ? 46 : 54;
+        int panelBottom = Math.max(mapY + 72, height - 27);
+        int usableWidth = Math.max(150, width - margin * 2);
+        int gap = 8;
+        int rightW = Mth.clamp((int) Math.round(usableWidth * 0.30D), 88, 270);
+        rightW = Math.min(rightW, Math.max(70, usableWidth - 80));
+        int mapW = Math.max(72, usableWidth - rightW - gap);
+        return new MapViewport(mapX, mapY, mapW, Math.max(64, panelBottom - mapY));
     }
 
     private boolean insideMap(double mouseX, double mouseY) {
@@ -1155,30 +1179,36 @@ public final class RegionalMapScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
-        if (insideMap(mouseX, mouseY) && mapData != null) {
-            MapViewport viewport = mapViewport();
+        MapViewport viewport = mapViewport();
+        if (inside(mouseX, mouseY, viewport.x(), viewport.y(), viewport.width(), viewport.height())) {
+            if (mapData == null) return true;
+
             MapTransform before = mapTransform(viewport.x(), viewport.y(), viewport.width(), viewport.height());
-            // Preserve the geographic point under the cursor while zooming.
-            // Raw image coordinates avoid jumps when the cursor is near viewport edges.
-            double imageX = (mouseX - before.x()) / (double) before.width();
-            double imageY = (mouseY - before.y()) / (double) before.height();
-            double nextZoom = Mth.clamp(zoom * (delta > 0 ? 1.15D : 1.0D / 1.15D), 0.65D, 4.0D);
+            // If the cursor is over the letterbox rather than the country image,
+            // zoom around the image centre. This avoids sudden pan jumps.
+            boolean cursorOverImageX = mouseX >= before.x() && mouseX <= before.x() + before.width();
+            boolean cursorOverImageY = mouseY >= before.y() && mouseY <= before.y() + before.height();
+            double anchorX = cursorOverImageX ? (mouseX - before.x()) / (double) before.width() : 0.5D;
+            double anchorY = cursorOverImageY ? (mouseY - before.y()) / (double) before.height() : 0.5D;
+
+            double nextZoom = Mth.clamp(zoom * (delta > 0 ? 1.15D : 1.0D / 1.15D), MIN_ZOOM, MAX_ZOOM);
             if (Math.abs(nextZoom - zoom) > 0.0001D) {
                 zoom = nextZoom;
-                double fit = Math.min(viewport.width() / (double) mapData.width(), viewport.height() / (double) mapData.height());
-                double newW = mapData.width() * fit * zoom;
-                double newH = mapData.height() * fit * zoom;
+                double fit = Math.min(viewport.width() / (double) mapData.width(),
+                        viewport.height() / (double) mapData.height());
+                int newW = Math.max(1, (int) Math.round(mapData.width() * fit * zoom));
+                int newH = Math.max(1, (int) Math.round(mapData.height() * fit * zoom));
                 double centeredX = viewport.x() + (viewport.width() - newW) / 2.0D;
                 double centeredY = viewport.y() + (viewport.height() - newH) / 2.0D;
-                panX = mouseX - imageX * newW - centeredX;
-                panY = mouseY - imageY * newH - centeredY;
+                panX = mouseX - anchorX * newW - centeredX;
+                panY = mouseY - anchorY * newH - centeredY;
                 mapTransform(viewport.x(), viewport.y(), viewport.width(), viewport.height());
             }
             return true;
         }
-        MapViewport viewport = mapViewport();
-        int infoX = viewport.x() + viewport.width() + 12;
-        if (selectedRegionId >= 0 && mouseX >= infoX && mouseX <= width - 24
+
+        int infoX = viewport.x() + viewport.width() + 8;
+        if (selectedRegionId >= 0 && mouseX >= infoX && mouseX <= width - 12
                 && mouseY >= viewport.y() && mouseY <= viewport.y() + viewport.height() && mapData != null) {
             Region region = mapData.regions().get(selectedRegionId);
             int rows = Math.max(1, (viewport.height() - 203) / 19);
@@ -1186,7 +1216,9 @@ public final class RegionalMapScreen extends Screen {
             cityListScroll = Mth.clamp(cityListScroll - (int) Math.signum(delta), 0, Math.max(0, cityCount - rows));
             return true;
         }
-        return super.mouseScrolled(mouseX, mouseY, delta);
+        // Consume wheel input on this full-screen viewer so it cannot leak to
+        // another GUI layer and trigger an unrelated scrolling/zoom behaviour.
+        return true;
     }
 
     @Override

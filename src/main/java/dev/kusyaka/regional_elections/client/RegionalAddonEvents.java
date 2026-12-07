@@ -3,6 +3,7 @@ package dev.kusyaka.regional_elections.client;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.Util;
 import net.minecraft.network.chat.Component;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.ScreenEvent;
@@ -15,15 +16,18 @@ import java.lang.reflect.Field;
 public final class RegionalAddonEvents {
     private static final String ELECTION_MENU = "dev.kusyaka.elections_mod.client.ElectionsMenuScreen";
     private static final Component BUTTON_TEXT = Component.literal("Карта выборов  →");
+    private static final String DENIAL_LINE_1 = "Вы не можете посмотреть карту,";
+    private static final String DENIAL_LINE_2 = "пока не проведёте выборы.";
+    private static long denialMessageUntil;
 
     private RegionalAddonEvents() {}
 
     @SubscribeEvent
     public static void onScreenRender(ScreenEvent.Render.Post event) {
         Screen screen = event.getScreen();
-        if (!isElectionMenu(screen) || !hasElectionAccess(screen)) return;
+        if (!isElectionMenu(screen)) return;
 
-        int buttonWidth = Math.min(250, screen.width - 24);
+        int buttonWidth = Math.max(80, Math.min(250, screen.width - 24));
         int x = (screen.width - buttonWidth) / 2;
         int y = panelTop(screen) + 225;
         int mouseX = event.getMouseX();
@@ -34,14 +38,23 @@ public final class RegionalAddonEvents {
         g.fill(x, y, x + buttonWidth, y + 20, hovered ? 0xFF2E5666 : 0xFF233E4B);
         g.fill(x, y + 18, x + buttonWidth, y + 20, 0xFF67C6D9);
         g.drawCenteredString(Minecraft.getInstance().font, BUTTON_TEXT, screen.width / 2, y + 6, 0xFFF1F5F7);
+
+        if (Util.getMillis() < denialMessageUntil) {
+            int warningY = y + 25;
+            g.fill(x, warningY, x + buttonWidth, warningY + 30, 0xEE5A2B2B);
+            g.drawCenteredString(Minecraft.getInstance().font, DENIAL_LINE_1,
+                    screen.width / 2, warningY + 4, 0xFFFFE7D6);
+            g.drawCenteredString(Minecraft.getInstance().font, DENIAL_LINE_2,
+                    screen.width / 2, warningY + 16, 0xFFFFE7D6);
+        }
     }
 
     @SubscribeEvent
     public static void onMouseButtonPressed(ScreenEvent.MouseButtonPressed.Pre event) {
         Screen screen = event.getScreen();
-        if (!isElectionMenu(screen) || event.getButton() != 0 || !hasElectionAccess(screen)) return;
+        if (!isElectionMenu(screen) || event.getButton() != 0) return;
 
-        int buttonWidth = Math.min(250, screen.width - 24);
+        int buttonWidth = Math.max(80, Math.min(250, screen.width - 24));
         int x = (screen.width - buttonWidth) / 2;
         int y = panelTop(screen) + 225;
         double mouseX = event.getMouseX();
@@ -49,14 +62,20 @@ public final class RegionalAddonEvents {
         if (mouseX < x || mouseX > x + buttonWidth || mouseY < y || mouseY > y + 20) return;
 
         event.setCanceled(true);
+        if (!hasElectionAccess(screen)) {
+            denialMessageUntil = Util.getMillis() + 4_000L;
+            return;
+        }
+        denialMessageUntil = 0L;
         Minecraft.getInstance().setScreen(new RegionalMapScreen(screen));
     }
 
 
     /**
-     * The regional map is an election viewer, not a pre-election menu item.
-     * Spectators may open it while watching another country's live campaign;
-     * saved results remain available after a campaign has ended.
+     * The button is always shown. Access is checked only after it is clicked,
+     * so players get an on-screen explanation before the first election.
+     * Spectators may open another country's live campaign and saved results
+     * remain available after a campaign has ended.
      */
     private static boolean hasElectionAccess(Screen screen) {
         try {
