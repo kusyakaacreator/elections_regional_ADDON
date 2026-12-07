@@ -49,7 +49,7 @@ chmod +x build_with_maps.sh
 
 ## GitHub Actions
 
-В репозитории есть workflow `.github/workflows/build.yml`. После загрузки проекта в GitHub запусти workflow вручную через **Actions → Build Regional Elections Addon → Run workflow**. GitHub Actions сам загрузит геоданные, соберёт JAR и приложит его как artifact `regional-elections-forge-1.20.1`.
+В репозитории есть workflow `.github/workflows/build.yml`. После загрузки проекта в GitHub запусти workflow вручную через **Actions → Build Regional Elections Addon → Run workflow**. GitHub Actions сам загрузит геоданные, восстановит право выполнения `gradlew`, соберёт JAR и приложит его как artifact `regional-elections-forge-1.20.1`.
 
 ## Ограничения 0.3.1
 
