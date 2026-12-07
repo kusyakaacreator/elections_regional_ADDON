@@ -65,7 +65,7 @@ CITY_LABELS = {
 
 
 def fetch_json(url: str) -> dict[str, Any]:
-    req = urllib.request.Request(url, headers={"User-Agent": "RegionalElectionsAddon/0.3.0 (Minecraft mod data build)"})
+    req = urllib.request.Request(url, headers={"User-Agent": "RegionalElectionsAddon/0.3.1 (Minecraft mod data build)"})
     with urllib.request.urlopen(req, timeout=90) as response:
         return json.loads(response.read().decode("utf-8"))
 
@@ -74,7 +74,7 @@ def download(url: str, destination: Path) -> Path:
     if destination.exists() and destination.stat().st_size > 0:
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "RegionalElectionsAddon/0.3.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "RegionalElectionsAddon/0.3.1"})
     temp = destination.with_suffix(destination.suffix + ".part")
     with urllib.request.urlopen(req, timeout=180) as response, temp.open("wb") as out:
         while chunk := response.read(1024 * 1024):
@@ -222,7 +222,7 @@ def get_city_rows() -> list[tuple[str, str, float, float, int, int, str, str]]:
                     geoname_id = int(cols[0]); lat = float(cols[4]); lon = float(cols[5]); population = int(cols[14] or 0)
                 except ValueError:
                     continue
-                rows.append((cols[8], cols[1], lat, lon, population, geoname_id, cols[10], cols[11]))
+                rows.append((cols[8], cols[1], lat, lon, population, geoname_id, cols[10], cols[11], cols[7]))
     return rows
 
 
@@ -283,7 +283,7 @@ def main() -> None:
     all_city_rows = get_city_rows()
     admin2_names = get_admin2_names()
     attribution = [
-        "Regional Elections Addon — geographic data attribution",
+        "Regional Elections Addon 0.3.1 — geographic data attribution",
         "",
         "Administrative boundaries: geoBoundaries gbOpen (ADM1; Greece uses ADM2 for peripheries), except Italy from Natural Earth ADM1.",
         "Per-country source name, source year, licence and source URL are embedded in each geography JSON file.",
@@ -357,7 +357,7 @@ def main() -> None:
         prepared = polygons_for_lookup if polygons_for_lookup and all(polygons_for_lookup) else None
         city_candidates = []
         country_iso2 = COUNTRY_ISO2[iso]
-        for cc, name, lat, lon, population, geoname_id, admin1_code, admin2_code in all_city_rows:
+        for cc, name, lat, lon, population, geoname_id, admin1_code, admin2_code, feature_code in all_city_rows:
             lon = unwrap_longitude(lon, longitude_start)
             if cc != country_iso2 or population < 1000:
                 continue
@@ -377,6 +377,10 @@ def main() -> None:
                 "admin2Code": admin2_code,
                 "district": admin2_names.get(f"{cc}.{admin1_code}.{admin2_code}", "") if admin2_code else "",
                 "population": population,
+                "featureCode": feature_code,
+                "districtCenter": feature_code in {"PPLA2", "PPLA3", "PPLA4"},
+                "capital": feature_code in {"PPLC", "PPLA"},
+                "majorCity": population >= 180_000,
             })
         city_candidates.sort(key=lambda c: c["population"], reverse=True)
 

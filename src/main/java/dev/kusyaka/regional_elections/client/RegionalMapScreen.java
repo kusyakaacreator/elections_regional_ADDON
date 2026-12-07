@@ -157,7 +157,10 @@ public final class RegionalMapScreen extends Screen {
                         city.get("id").getAsInt(), city.get("name").getAsString(),
                         city.get("x").getAsInt(), city.get("y").getAsInt(),
                         city.get("regionId").getAsInt(), city.get("population").getAsInt(),
-                        stringOr(city, "district", "")
+                        stringOr(city, "district", ""),
+                        city.has("districtCenter") && city.get("districtCenter").getAsBoolean(),
+                        city.has("capital") && city.get("capital").getAsBoolean(),
+                        city.has("majorCity") && city.get("majorCity").getAsBoolean()
                 ));
             }
             JsonObject boundary = root.getAsJsonObject("boundary");
@@ -337,12 +340,16 @@ public final class RegionalMapScreen extends Screen {
                 g.fill(cityX - 5, cityY - 5, cityX + 5, cityY + 5, 0xFFFFFFFF);
                 g.fill(cityX - 3, cityY - 3, cityX + 3, cityY + 3, color);
             }
-            if (selected || city.population() >= 180_000
-                    || (zoom >= 1.55D && city.population() >= 40_000)
-                    || (zoom >= 2.50D && city.population() >= 5_000)
-                    || (zoom >= 3.00D && city.population() >= 1_000)) {
-                String label = font.plainSubstrByWidth(city.name(), 110);
-                g.drawString(font, label, cityX + 5, cityY - 4, selected ? 0xFFFFFFFF : 0xFFE3EAF0, true);
+            // Keep capitals, major cities and ADM2/ADM3/ADM4 seats discoverable;
+            // smaller settlements progressively appear as the player zooms in.
+            boolean showLabel = selected || city.capital() || city.districtCenter() || city.majorCity()
+                    || (zoom >= 1.45D && city.population() >= 40_000)
+                    || (zoom >= 2.20D && city.population() >= 5_000)
+                    || (zoom >= 2.80D && city.population() >= 1_000);
+            if (showLabel) {
+                String label = font.plainSubstrByWidth(city.name(), city.districtCenter() ? 125 : 110);
+                int labelColor = selected ? 0xFFFFFFFF : city.districtCenter() ? 0xFFFFD58A : 0xFFE3EAF0;
+                g.drawString(font, label, cityX + 5, cityY - 4, labelColor, true);
             }
         }
 
@@ -755,7 +762,7 @@ public final class RegionalMapScreen extends Screen {
 
     private record CountryChoice(String name, String iso) {}
     private record Region(int id, String name) {}
-    private record City(int id, String name, int x, int y, int regionId, int population, String district) {}
+    private record City(int id, String name, int x, int y, int regionId, int population, String district, boolean districtCenter, boolean capital, boolean majorCity) {}
     private record Candidate(String id, String name, String party, String portrait, boolean female, double support) {}
     private record Result(Candidate candidate, double share) {}
     private record MapData(String country, String iso, int width, int height, List<Region> regions,
