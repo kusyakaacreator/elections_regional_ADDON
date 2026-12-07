@@ -5,4 +5,4 @@ python3 -m pip install -r requirements.txt
 python3 tools/download_geography.py
 chmod +x ./gradlew
 ./gradlew build --no-daemon
-printf '\nBuild complete: build/libs/regional_elections-0.3.3.jar\n'
+printf '\nBuild complete: build/libs/regional_elections-0.3.4.jar\n'

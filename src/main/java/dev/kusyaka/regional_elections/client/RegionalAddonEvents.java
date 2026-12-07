@@ -14,7 +14,7 @@ import java.lang.reflect.Field;
 @Mod.EventBusSubscriber(modid = "regional_elections", value = Dist.CLIENT, bus = Mod.EventBusSubscriber.Bus.FORGE)
 public final class RegionalAddonEvents {
     private static final String ELECTION_MENU = "dev.kusyaka.elections_mod.client.ElectionsMenuScreen";
-    private static final Component BUTTON_TEXT = Component.literal("Региональные выборы");
+    private static final Component BUTTON_TEXT = Component.literal("Карта выборов  →");
 
     private RegionalAddonEvents() {}
 
