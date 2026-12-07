@@ -85,4 +85,18 @@ tasks.register('verifyGeographyAssets') {
     }
 }
 
-tasks.named('processResources').configure { dependsOn tasks.named('verifyGeographyAssets') }
+tasks.named('processResources').configure { dependsOn tasks.named('verifyGeographyAssets'), tasks.named('verifyPackMetadata') }
+
+tasks.register('verifyPackMetadata') {
+    doLast {
+        def metadataFile = file('src/main/resources/pack.mcmeta')
+        if (!metadataFile.isFile()) {
+            throw new GradleException('Missing src/main/resources/pack.mcmeta')
+        }
+        def metadata = new groovy.json.JsonSlurper().parse(metadataFile)
+        if (!(metadata.pack instanceof Map) || metadata.pack.pack_format != 15 ||
+            !(metadata.pack.description instanceof String) || metadata.pack.description.trim().isEmpty()) {
+            throw new GradleException('Invalid pack.mcmeta: expected a description and pack_format 15 for Minecraft 1.20.1')
+        }
+    }
+}
