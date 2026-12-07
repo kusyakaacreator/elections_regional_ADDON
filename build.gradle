@@ -6,7 +6,7 @@ plugins {
 }
 
 group = 'dev.kusyaka'
-version = '0.3.1'
+version = '0.3.2'
 base.archivesName = 'regional_elections'
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
@@ -51,6 +51,10 @@ tasks.register('verifyGeographyAssets') {
         def root = file('src/main/resources/assets/regional_elections')
         def missing = []
         def invalid = []
+        [new File(root, 'textures/maps/background_grass.png'),
+         new File(root, 'textures/maps/background_snow.png')].each { f ->
+            if (!f.isFile() || f.length() == 0) missing << f.path
+        }
         isoCodes.each { iso ->
             def jsonFile = new File(root, "geography/${iso}.json")
             def idFile = new File(root, "textures/maps/${iso}_ids.png")
@@ -69,6 +73,10 @@ tasks.register('verifyGeographyAssets') {
                         if (ids == null || outline == null || ids.width != data.width || ids.height != data.height ||
                             outline.width != data.width || outline.height != data.height) {
                             invalid << "${iso}: map PNG dimensions do not match geography JSON"
+                        }
+                        def allowedRoles = ['REGIONAL_CENTER', 'REGIONAL_CENTER_FALLBACK', 'DISTRICT_CENTER', 'DISTRICT_CENTER_FALLBACK', 'TOWN'] as Set
+                        if (data.cities.any { !(it.mapRole in allowedRoles) }) {
+                            invalid << "${iso}: city list contains an unknown or unfiltered map role"
                         }
                     }
                 } catch (Exception exception) {

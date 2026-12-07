@@ -65,7 +65,7 @@ CITY_LABELS = {
 
 
 def fetch_json(url: str) -> dict[str, Any]:
-    req = urllib.request.Request(url, headers={"User-Agent": "RegionalElectionsAddon/0.3.1 (Minecraft mod data build)"})
+    req = urllib.request.Request(url, headers={"User-Agent": "RegionalElectionsAddon/0.3.2 (Minecraft mod data build)"})
     with urllib.request.urlopen(req, timeout=90) as response:
         return json.loads(response.read().decode("utf-8"))
 
@@ -74,7 +74,7 @@ def download(url: str, destination: Path) -> Path:
     if destination.exists() and destination.stat().st_size > 0:
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "RegionalElectionsAddon/0.3.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "RegionalElectionsAddon/0.3.2"})
     temp = destination.with_suffix(destination.suffix + ".part")
     with urllib.request.urlopen(req, timeout=180) as response, temp.open("wb") as out:
         while chunk := response.read(1024 * 1024):
@@ -206,7 +206,7 @@ def get_admin2_names() -> dict[str, str]:
     return names
 
 
-def get_city_rows() -> list[tuple[str, str, float, float, int, int, str, str]]:
+def get_city_rows() -> list[tuple[str, str, float, float, int, int, str, str, str]]:
     zip_path = download("https://download.geonames.org/export/dump/cities1000.zip", CACHE_DIR / "cities1000.zip")
     rows = []
     with zipfile.ZipFile(zip_path) as archive:
@@ -239,6 +239,90 @@ def project(lon: float, lat: float, bounds: tuple[float, float, float, float], s
     return round(offset_x + (lon - min_lon) * scale), round(offset_y + (max_lat - lat) * scale)
 
 
+
+def select_map_cities(cities: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep only regional seats and a few representative places per district.
+
+    The map contains one first-order administrative seat per region, then one
+    district seat (when GeoNames identifies it) and up to two additional towns
+    per ADM2 district. This replaces the previous all-settlements map.
+    """
+    selected: list[dict[str, Any]] = []
+    selected_ids: set[int] = set()
+
+    def add(city: dict[str, Any], role: str) -> None:
+        city_id = int(city["id"])
+        if city_id in selected_ids:
+            return
+        item = dict(city)
+        item["mapRole"] = role
+        selected.append(item)
+        selected_ids.add(city_id)
+
+    by_region: dict[int, list[dict[str, Any]]] = {}
+    for city in cities:
+        by_region.setdefault(int(city["regionId"]), []).append(city)
+
+    # One main regional city, ideally the GeoNames first-level administrative seat.
+    for region_id, region_cities in by_region.items():
+        regional_seats = [c for c in region_cities if c["featureCode"] in {"PPLC", "PPLA"}]
+        regional_seats.sort(key=lambda c: int(c["population"]), reverse=True)
+        fallback = sorted(region_cities, key=lambda c: int(c["population"]), reverse=True)
+        if regional_seats:
+            add(regional_seats[0], "REGIONAL_CENTER")
+        elif fallback:
+            add(fallback[0], "REGIONAL_CENTER_FALLBACK")
+
+    # Within each region, represent each GeoNames ADM2 code with a district seat
+    # and at most two additional towns. Keep a minimum spacing to avoid duplicate
+    # or nearly coincident settlement markers.
+    for region_id, region_cities in by_region.items():
+        by_district: dict[str, list[dict[str, Any]]] = {}
+        for city in region_cities:
+            code = str(city.get("admin2Code") or "").strip()
+            key = code if code else "__UNASSIGNED__"
+            by_district.setdefault(key, []).append(city)
+
+        for district_cities in by_district.values():
+            ranked = sorted(district_cities, key=lambda c: int(c["population"]), reverse=True)
+            seats = [c for c in district_cities if c["featureCode"] in {"PPLA2", "PPLA3", "PPLA4"}]
+            seats.sort(key=lambda c: int(c["population"]), reverse=True)
+            district_seat = seats[0] if seats else None
+            if district_seat is not None:
+                add(district_seat, "DISTRICT_CENTER")
+            else:
+                # GeoNames does not mark every district centre consistently.
+                # Use the largest remaining settlement as a clearly identified fallback.
+                fallback_seat = next((c for c in ranked if int(c["id"]) not in selected_ids), None)
+                if fallback_seat is not None:
+                    add(fallback_seat, "DISTRICT_CENTER_FALLBACK")
+
+            chosen = [c for c in district_cities if int(c["id"]) in selected_ids]
+            extras = 0
+            for city in ranked:
+                if int(city["id"]) in selected_ids:
+                    continue
+                # At least about 8–10 km between supporting towns at mid-latitudes.
+                far_enough = all(
+                    math.hypot((float(city["lon"]) - float(other["lon"])) *
+                               math.cos(math.radians(float(city["lat"]))),
+                               float(city["lat"]) - float(other["lat"])) >= 0.075
+                    for other in chosen
+                )
+                if not far_enough:
+                    continue
+                add(city, "TOWN")
+                chosen.append(city)
+                extras += 1
+                if extras >= 2:
+                    break
+
+    selected.sort(key=lambda c: (int(c["regionId"]),
+                                 0 if c["mapRole"].startswith("REGIONAL_CENTER") else
+                                 1 if c["mapRole"].startswith("DISTRICT_CENTER") else 2,
+                                 -int(c["population"])))
+    return selected
+
 def local_name(country: str, name: str) -> str:
     if country != "UKR":
         return name
@@ -269,7 +353,7 @@ def main() -> None:
     all_city_rows = get_city_rows()
     admin2_names = get_admin2_names()
     attribution = [
-        "Regional Elections Addon 0.3.1 — geographic data attribution",
+        "Regional Elections Addon 0.3.2 — geographic data attribution",
         "",
         "Administrative boundaries: geoBoundaries gbOpen (ADM1 for most countries; Italy uses ADM2 for its 20 regions; Greece uses ADM2 for its 13 peripheries).",
         "Per-country source name, source year, licence and source URL are embedded in each geography JSON file.",
@@ -317,7 +401,17 @@ def main() -> None:
         for idx, feature in enumerate(features, start=1):
             props = feature.get("properties") or {}
             name = str(props.get("shapeName") or props.get("name") or props.get("region") or props.get("shapeISO") or f"Region {idx}")
-            region_output.append({"id": idx, "name": name, "sourceId": str(props.get("shapeID") or props.get("shapeISO") or "")})
+            # Siberian and Far-Eastern Russian regions use a winter backdrop;
+            # all other regions use the neutral grass field.
+            theme = "grass"
+            if iso == "RUS":
+                geometry_points = [float(point[0]) for polygon in iter_rings(feature["geometry"])
+                                   for ring in polygon[:1] for point in ring]
+                if geometry_points and sum(geometry_points) / len(geometry_points) >= 60.0:
+                    theme = "snow"
+            region_output.append({"id": idx, "name": name,
+                                  "sourceId": str(props.get("shapeID") or props.get("shapeISO") or ""),
+                                  "theme": theme})
             if shape is not None:
                 try:
                     polygons_for_lookup.append(prep(shape(feature["geometry"])))
@@ -366,8 +460,10 @@ def main() -> None:
                 "districtCenter": feature_code in {"PPLA2", "PPLA3", "PPLA4"},
                 "capital": feature_code in {"PPLC", "PPLA"},
                 "majorCity": population >= 180_000,
+                "lat": lat,
+                "lon": lon,
             })
-        city_candidates.sort(key=lambda c: c["population"], reverse=True)
+        city_candidates = select_map_cities(city_candidates)
 
         ids.save(MAP_DIR / f"{iso.lower()}_ids.png", optimize=True)
         outline.save(MAP_DIR / f"{iso.lower()}_outline.png", optimize=True)
@@ -392,7 +488,7 @@ def main() -> None:
         attribution.extend([
             f"{iso} ({country_name}): {payload['boundary']['source']}; boundary year {payload['boundary']['year']}; licence {payload['boundary']['license']}; {payload['boundary']['sourceUrl']}",
         ])
-        print(f"[{iso}] {len(region_output)} regions, {len(city_candidates)} cities → generated", flush=True)
+        print(f"[{iso}] {len(region_output)} regions, {len(city_candidates)} selected city markers → generated", flush=True)
         time.sleep(0.25)
 
     (ROOT / "GEODATA_ATTRIBUTION.txt").write_text("\n".join(attribution), encoding="utf-8")
