@@ -1,0 +1,88 @@
+plugins {
+    id 'eclipse'
+    id 'idea'
+    id 'maven-publish'
+    id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+}
+
+group = 'dev.kusyaka'
+version = '0.3.0'
+base.archivesName = 'regional_elections'
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+minecraft {
+    mappings channel: 'official', version: '1.20.1'
+    runs {
+        configureEach {
+            workingDirectory project.file('run')
+            property 'forge.logging.console.level', 'info'
+            mods { regional_elections { source sourceSets.main } }
+        }
+        client {}
+        server { args '--nogui' }
+    }
+}
+
+repositories {
+    maven { url = 'https://maven.minecraftforge.net/' }
+    mavenCentral()
+}
+
+dependencies {
+    minecraft 'net.minecraftforge:forge:1.20.1-47.2.0'
+}
+
+jar {
+    manifest {
+        attributes([
+            'Specification-Title': 'regional_elections',
+            'Specification-Vendor': 'kusyaka',
+            'Specification-Version': '1',
+            'Implementation-Title': project.name,
+            'Implementation-Version': project.jar.archiveVersion
+        ])
+    }
+}
+
+
+tasks.register('verifyGeographyAssets') {
+    doLast {
+        def isoCodes = ['ukr','blr','rus','tur','fra','usa','deu','ita','esp','pol','cze','svk','rou','hun','bgr','grc','srb']
+        def root = file('src/main/resources/assets/regional_elections')
+        def missing = []
+        def invalid = []
+        isoCodes.each { iso ->
+            def jsonFile = new File(root, "geography/${iso}.json")
+            def idFile = new File(root, "textures/maps/${iso}_ids.png")
+            def outlineFile = new File(root, "textures/maps/${iso}_outline.png")
+            [jsonFile, idFile, outlineFile].each { f -> if (!f.isFile() || f.length() == 0) missing << f.path }
+            if (jsonFile.isFile() && idFile.isFile() && outlineFile.isFile()) {
+                try {
+                    def data = new groovy.json.JsonSlurper().parse(jsonFile)
+                    if (!(data.width instanceof Number) || !(data.height instanceof Number) ||
+                        !(data.regions instanceof List) || data.regions.isEmpty() || data.regions.size() > 255 ||
+                        !(data.cities instanceof List)) {
+                        invalid << "${iso}: invalid JSON schema or region count"
+                    } else {
+                        def ids = javax.imageio.ImageIO.read(idFile)
+                        def outline = javax.imageio.ImageIO.read(outlineFile)
+                        if (ids == null || outline == null || ids.width != data.width || ids.height != data.height ||
+                            outline.width != data.width || outline.height != data.height) {
+                            invalid << "${iso}: map PNG dimensions do not match geography JSON"
+                        }
+                    }
+                } catch (Exception exception) {
+                    invalid << "${iso}: ${exception.message}"
+                }
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw new GradleException("Geographic assets are missing: ${missing.join(', ')}. Run tools/download_geography.py (or build_with_maps.bat) before building.")
+        }
+        if (!invalid.isEmpty()) {
+            throw new GradleException("Invalid geographic assets: ${invalid.join('; ')}")
+        }
+    }
+}
+
+tasks.named('processResources').configure { dependsOn tasks.named('verifyGeographyAssets') }
