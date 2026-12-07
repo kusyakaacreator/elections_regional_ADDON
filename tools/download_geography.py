@@ -246,29 +246,15 @@ def local_name(country: str, name: str) -> str:
 
 
 def load_boundaries(iso: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return (metadata, FeatureCollection). Italy uses Natural Earth ADM1 because
-    geoBoundaries currently exposes only five macro-areas there, not all 20 regions.
-    """
-    if iso == "ITA":
-        source_url = "https://raw.githubusercontent.com/datasets/geo-ne-admin1/main/data/admin1.geojson"
-        raw_path = download(source_url, CACHE_DIR / "natural_earth_admin1.geojson")
-        source = json.loads(raw_path.read_text(encoding="utf-8"))
-        features = [f for f in source.get("features", [])
-                    if str((f.get("properties") or {}).get("adm0_a3", "")).upper() == "ITA"
-                    and f.get("geometry")]
-        if not features:
-            raise RuntimeError("Natural Earth dataset did not contain Italy ADM1 regions")
-        return ({
-            "boundarySource": "Natural Earth (Admin-1 States/Provinces)",
-            "boundaryYearRepresented": "not specified in the source metadata",
-            "boundaryLicense": "Public domain; Open Data Commons PDDL 1.0",
-            "boundarySourceURL": source_url,
-            "boundaryID": "Natural Earth admin1 / ITA",
-        }, {"type": "FeatureCollection", "features": features})
+    """Return (metadata, FeatureCollection) from geoBoundaries gbOpen.
 
-    # Greece's 13 peripheries are represented at ADM2 in geoBoundaries;
-    # ADM1 there refers to the broader decentralized administrations.
-    admin_level = "ADM2" if iso == "GRC" else "ADM1"
+    Italy's 20 regions and Greece's 13 peripheries are represented at ADM2 in
+    geoBoundaries. For the other countries, the requested regional layer is ADM1.
+    """
+    # Italy ADM1 contains only five broad macro-areas; ADM2 contains its 20 regions.
+    # Natural Earth's Admin-1 layer is province-level for Italy (110 features),
+    # so it must not be used for this regional map.
+    admin_level = "ADM2" if iso in {"ITA", "GRC"} else "ADM1"
     meta = fetch_json(f"https://www.geoboundaries.org/api/current/gbOpen/{iso}/{admin_level}/")
     geo_url = meta.get("simplifiedGeometryGeoJSON") or meta.get("gjDownloadURL")
     if not geo_url:
@@ -285,10 +271,9 @@ def main() -> None:
     attribution = [
         "Regional Elections Addon 0.3.1 — geographic data attribution",
         "",
-        "Administrative boundaries: geoBoundaries gbOpen (ADM1; Greece uses ADM2 for peripheries), except Italy from Natural Earth ADM1.",
+        "Administrative boundaries: geoBoundaries gbOpen (ADM1 for most countries; Italy uses ADM2 for its 20 regions; Greece uses ADM2 for its 13 peripheries).",
         "Per-country source name, source year, licence and source URL are embedded in each geography JSON file.",
         "geoBoundaries API: https://www.geoboundaries.org/api",
-        "Natural Earth ADM1: https://github.com/datasets/geo-ne-admin1 (Public Domain / ODC-PDDL-1.0)",
         "",
         "City locations and population estimates are derived from GeoNames cities1000.zip (populated places with population >= 1,000).",
         "GeoNames data is licensed under CC-BY 4.0: https://www.geonames.org/",
@@ -301,9 +286,9 @@ def main() -> None:
         features = [f for f in geo.get("features", []) if f.get("geometry")]
         features.sort(key=lambda f: str((f.get("properties") or {}).get("shapeName") or (f.get("properties") or {}).get("name") or "").casefold())
         if not features:
-            raise RuntimeError(f"No ADM1 polygon features in {iso}")
+            raise RuntimeError(f"No {'ADM2' if iso in {'ITA', 'GRC'} else 'ADM1'} polygon features in {iso}")
         if iso == "ITA" and len(features) != 20:
-            raise RuntimeError(f"Expected Italy's 20 regions from Natural Earth, found {len(features)}")
+            raise RuntimeError(f"Expected Italy's 20 regions from geoBoundaries ADM2, found {len(features)}")
         if iso == "GRC" and len(features) < 13:
             raise RuntimeError(f"Expected Greece's peripheral regions, found only {len(features)} polygons")
         if len(features) > 255:
@@ -398,7 +383,7 @@ def main() -> None:
                 "license": meta.get("boundaryLicense", "see geoBoundaries metadata"),
                 "sourceUrl": meta.get("boundarySourceURL", "https://www.geoboundaries.org/api"),
                 "boundaryId": meta.get("boundaryID", ""),
-                "sourceLicenseUrl": "https://opendatacommons.org/licenses/pddl/1.0/" if iso == "ITA" else meta.get("licenseSource", "https://www.geoboundaries.org/"),
+                "sourceLicenseUrl": meta.get("licenseSource", "https://www.geoboundaries.org/"),
             },
             "regions": region_output,
             "cities": city_candidates,

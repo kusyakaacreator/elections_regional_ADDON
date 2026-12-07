@@ -1,8 +1,7 @@
 Regional Elections Addon — geographic data attribution
 
-Administrative boundaries are generated from geoBoundaries gbOpen (regional-level units; Greece uses ADM2 peripheries), except Italy, which uses Natural Earth Admin-1 to retain its 20 regions.
+Administrative boundaries are generated from geoBoundaries gbOpen (ADM1 for most countries; Italy uses ADM2 for its 20 regions; Greece uses ADM2 for its 13 peripheries).
 geoBoundaries API: https://www.geoboundaries.org/api
-Natural Earth Admin-1: https://github.com/datasets/geo-ne-admin1 (Public Domain / Open Data Commons PDDL 1.0; see source metadata)
 
 City locations and population estimates are derived from GeoNames cities1000.zip (populated places with population >= 1,000).
 GeoNames data is licensed under CC-BY 4.0: https://www.geonames.org/
