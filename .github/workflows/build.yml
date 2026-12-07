@@ -16,9 +16,6 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
-      - name: Make Gradle wrapper executable
-        run: chmod +x ./gradlew
-
       - name: Set up Java 17
         uses: actions/setup-java@v6
         with:
@@ -29,33 +26,42 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
 
-      - name: Show tool versions
-        run: |
-          java -version
-          python --version
-          python -m pip --version
+      # Cache both the original downloads and the generated map resources.
+      # A script or dependency change creates a fresh cache automatically.
+      - name: Restore geographic data and generated map assets
+        id: geography-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            build/geography-cache
+            src/main/resources/assets/regional_elections/geography
+            src/main/resources/assets/regional_elections/textures/maps
+          key: regional-geography-v1-${{ runner.os }}-${{ hashFiles('tools/download_geography.py', 'requirements.txt') }}
 
       - name: Install geography generator dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+        if: steps.geography-cache.outputs.cache-hit != 'true'
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
 
       - name: Download and generate region and city map assets
+        if: steps.geography-cache.outputs.cache-hit != 'true'
         run: python -u tools/download_geography.py
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Verify generated geography assets
-        run: ./gradlew verifyGeographyAssets --no-daemon --stacktrace
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
 
-      - name: Build addon
-        run: ./gradlew build --no-daemon --stacktrace --info
+      # Run verification and compilation in one Gradle process.
+      - name: Verify geography and build addon
+        run: ./gradlew verifyGeographyAssets build --stacktrace
 
       - name: Upload addon JAR
         uses: actions/upload-artifact@v7
         with:
           name: regional-elections-forge-1.20.1
-          path: build/libs/regional_elections-0.3.1.jar
+          path: build/libs/regional_elections-0.3.2.jar
           if-no-files-found: error
