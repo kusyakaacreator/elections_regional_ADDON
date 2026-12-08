@@ -49,13 +49,12 @@ public final class RegionalMapScreen extends Screen {
             Map.entry("LITHUANIA", "LTU"), Map.entry("MOLDOVA", "MDA"),
             Map.entry("ISRAEL", "ISR"), Map.entry("CYPRUS", "CYP"),
             Map.entry("GEORGIA", "GEO"), Map.entry("ARMENIA", "ARM"),
-            Map.entry("KAZAKHSTAN", "KAZ"), Map.entry("AUSTRALIA", "AUS")
+            Map.entry("KAZAKHSTAN", "KAZ"), Map.entry("AUSTRALIA", "AUS"),
+            Map.entry("LATVIA", "LVA"), Map.entry("BOSNIA_HERZEGOVINA", "BIH"),
+            Map.entry("UNITED_KINGDOM", "GBR"), Map.entry("DENMARK", "DNK"),
+            Map.entry("AZERBAIJAN", "AZE"), Map.entry("MONTENEGRO", "MNE"),
+            Map.entry("CANADA", "CAN"), Map.entry("PAPUA_NEW_GUINEA", "PNG")
     );
-    private static final ResourceLocation GRASS_BACKGROUND =
-            new ResourceLocation("regional_elections", "textures/maps/background_grass.png");
-    private static final ResourceLocation SNOW_BACKGROUND =
-            new ResourceLocation("regional_elections", "textures/maps/background_snow.png");
-
     private static final int[] PARLIAMENT_COLORS = {
             0xFF4EA5D9, 0xFFE16A6A, 0xFF70B77E, 0xFFB18BD2,
             0xFFE1B85A, 0xFF56B8AE, 0xFFCE83B5, 0xFF9AA7B5,
@@ -66,6 +65,11 @@ public final class RegionalMapScreen extends Screen {
     private static final double MAX_ZOOM = 24.0D;
 
     private final Screen parent;
+    private final String specialMode;
+    private final String specialRegion;
+    private CompoundTag specialSnapshot = new CompoundTag();
+    private boolean specialSnapshotReceived;
+    private int specialDaysRemaining = -1;
     private String selectedNationKey = "";
     private String selectedNationName = "страна не определена";
     private ElectionKind selectedElectionKind = ElectionKind.EXECUTIVE;
@@ -101,11 +105,16 @@ public final class RegionalMapScreen extends Screen {
     private final Map<String, List<Result>> resultCache = new HashMap<>();
     private final Map<String, ResourceLocation> portraitTextureCache = new HashMap<>();
     private final Map<String, Integer> candidateColorCache = new HashMap<>();
+    private final Map<String, Integer> fallbackPartyColorIndexes = new HashMap<>();
     private String lastLeaderSignature = "";
 
-    public RegionalMapScreen(Screen parent) {
+    public RegionalMapScreen(Screen parent) { this(parent, "", ""); }
+
+    public RegionalMapScreen(Screen parent, String specialMode, String specialRegion) {
         super(Component.literal("Региональные выборы"));
         this.parent = parent;
+        this.specialMode = specialMode == null ? "" : specialMode.toLowerCase(Locale.ROOT);
+        this.specialRegion = specialRegion == null ? "" : specialRegion.trim().toLowerCase(Locale.ROOT);
         refreshElectionSnapshots(true);
     }
 
@@ -197,7 +206,7 @@ public final class RegionalMapScreen extends Screen {
             String partyId = item.getString("party");
             saved.add(new Candidate(item.getString("candidateId"), item.getString("name"),
                     resolvePartyLabel(partyId), item.getString("portrait"), item.getBoolean("female"),
-                    item.getDouble("support"), 0, -1));
+                    item.getDouble("support"), 0, partyColorIndex(readCurrentDirectory(), partyId)));
         }
         return List.copyOf(saved);
     }
@@ -278,7 +287,7 @@ public final class RegionalMapScreen extends Screen {
                     found.add(new Candidate(readString(type, candidate, "id"),
                             readString(type, candidate, "name"), resolvePartyLabel(partyId),
                             readString(type, candidate, "portrait"), readBoolean(type, candidate, "female"),
-                            readDouble(type, candidate, "support"), 0, -1));
+                            readDouble(type, candidate, "support"), 0, partyColorIndex(readCurrentDirectory(), partyId)));
                 } catch (ReflectiveOperationException ignored) { }
             }
         }
@@ -303,6 +312,74 @@ public final class RegionalMapScreen extends Screen {
         return List.copyOf(found);
     }
 
+    private ElectionSnapshot readAutonomySnapshot(Class<?> events, CompoundTag directory) {
+        List<Candidate> found = new ArrayList<>();
+        if (specialSnapshotReceived) {
+            ListTag list = specialSnapshot.getList("candidates", 10);
+            for (int i = 0; i < list.size(); i++) {
+                CompoundTag item = list.getCompound(i);
+                String platform = item.getString("platformKey");
+                found.add(new Candidate(platform, item.getString("name"), platform,
+                        item.getString("portrait"), item.getBoolean("female"), item.getInt("support"),
+                        0, partyColorIndex(directory, platform)));
+            }
+        } else {
+            Object value = staticField(events, "autonomyCandidates");
+            if (value instanceof List<?> list) {
+                for (Object candidate : list) {
+                    try {
+                        Class<?> type = candidate.getClass();
+                        String platform = readString(type, candidate, "platformKey");
+                        found.add(new Candidate(platform, readString(type, candidate, "name"), platform,
+                                readString(type, candidate, "portrait"), readBoolean(type, candidate, "female"),
+                                readInt(type, candidate, "support"), 0, partyColorIndex(directory, platform)));
+                    } catch (ReflectiveOperationException ignored) { }
+                }
+            }
+        }
+        boolean active = specialSnapshotReceived ? specialSnapshot.getBoolean("active")
+                : staticBoolean(events, "autonomyElectionActive");
+        String date = specialSnapshotReceived ? specialSnapshot.getString("currentDate") : staticString(events, "autonomyNextDate");
+        specialDaysRemaining = specialSnapshotReceived ? specialSnapshot.getInt("daysRemaining")
+                : (int) Math.max(-1L, readStaticLong(events, "autonomyDaysUntilNext"));
+        String status = found.isEmpty() ? "ДАННЫЕ АВТОНОМИИ НЕДОСТУПНЫ"
+                : active ? "ИДУТ ВЫБОРЫ В АВТОНОМИИ" : "ПОСЛЕДНИЕ ДАННЫЕ АВТОНОМИИ";
+        return new ElectionSnapshot(ElectionKind.EXECUTIVE, !found.isEmpty(), active, date,
+                "autonomy", "autonomy:" + specialRegion + ":" + date, List.copyOf(found), false);
+    }
+
+    private ElectionSnapshot readReferendumSnapshot() {
+        if (!specialSnapshotReceived || !specialSnapshot.getBoolean("hasData")) {
+            return ElectionSnapshot.empty(ElectionKind.EXECUTIVE);
+        }
+        int government = Mth.clamp(specialSnapshot.getInt("governmentShare"), 0, 100);
+        int independence = Mth.clamp(specialSnapshot.getInt("independenceShare"), 0, 100);
+        List<Candidate> options = List.of(
+                new Candidate("referendum-unity", "Сохранить единство", "За сохранение статуса-кво", "", false, government, 0, 0),
+                new Candidate("referendum-independence", "Независимость", "За независимость", "", false, independence, 0, 1)
+        );
+        boolean active = specialSnapshot.getBoolean("active");
+        String date = specialSnapshot.getString("currentDate");
+        specialDaysRemaining = specialSnapshot.getInt("daysRemaining");
+        return new ElectionSnapshot(ElectionKind.EXECUTIVE, true, active, date,
+                "referendum", "referendum:" + specialRegion + ":" + date, options, false);
+    }
+
+    private static long readStaticLong(Class<?> events, String name) {
+        Object value = staticField(events, name);
+        return value instanceof Number number ? number.longValue() : -1L;
+    }
+
+    /** Apply an authoritative autonomy/referendum snapshot from the main-mod world calendar. */
+    public static void applySpecialSnapshot(String mode, String region, CompoundTag payload) {
+        if (!(Minecraft.getInstance().screen instanceof RegionalMapScreen screen)) return;
+        if (!screen.specialMode.equalsIgnoreCase(mode) || !screen.specialRegion.equalsIgnoreCase(region)) return;
+        screen.specialSnapshot = payload == null ? new CompoundTag() : payload.copy();
+        screen.specialSnapshotReceived = true;
+        screen.resultCache.clear();
+        screen.refreshElectionSnapshots(true);
+    }
+
     private void refreshElectionSnapshots(boolean force) {
         ElectionSnapshot oldExecutive = executiveSnapshot;
         ElectionSnapshot oldParliament = parliamentSnapshot;
@@ -310,8 +387,16 @@ public final class RegionalMapScreen extends Screen {
         try {
             Class<?> events = Class.forName("dev.kusyaka.elections_mod.client.ClientEvents");
             CompoundTag directory = readDirectory(events);
-            executiveSnapshot = readExecutiveSnapshot(events, directory);
-            parliamentSnapshot = readParliamentSnapshot(events, directory);
+            if ("autonomy".equals(specialMode)) {
+                executiveSnapshot = readAutonomySnapshot(events, directory);
+                parliamentSnapshot = ElectionSnapshot.empty(ElectionKind.PARLIAMENT);
+            } else if ("referendum".equals(specialMode)) {
+                executiveSnapshot = readReferendumSnapshot();
+                parliamentSnapshot = ElectionSnapshot.empty(ElectionKind.PARLIAMENT);
+            } else {
+                executiveSnapshot = readExecutiveSnapshot(events, directory);
+                parliamentSnapshot = readParliamentSnapshot(events, directory);
+            }
         } catch (ReflectiveOperationException ignored) {
             executiveSnapshot = ElectionSnapshot.empty(ElectionKind.EXECUTIVE);
             parliamentSnapshot = ElectionSnapshot.empty(ElectionKind.PARLIAMENT);
@@ -406,6 +491,9 @@ public final class RegionalMapScreen extends Screen {
         super.init();
         loadCountryMap(readNationContext());
         requestElectionHistoryIfNeeded();
+        if (!specialMode.isBlank()) {
+            RegionalNationNetwork.requestSpecialSnapshot(specialMode, specialRegion, specialCalendarNation());
+        }
     }
 
     private void requestElectionHistoryIfNeeded() {
@@ -429,31 +517,67 @@ public final class RegionalMapScreen extends Screen {
         } catch (ReflectiveOperationException ignored) { }
     }
 
-    private NationContext readNationContext() {
-        String nation = "";
+    private String specialCalendarNation() {
+        if ("referendum".equals(specialMode) && "montenegro".equals(specialRegion)) return "YUGOSLAVIA";
+        if ("autonomy".equals(specialMode) && "vojvodina".equals(specialRegion)) {
+            String profileNation = RegionalNationState.hasReceived() ? RegionalNationState.nation() : "";
+            if (profileNation.equalsIgnoreCase("YUGOSLAVIA")) return "YUGOSLAVIA";
+        }
+        return selectedNationKey;
+    }
+
+    private static int readClientInt(String fieldName) {
         try {
             Class<?> events = Class.forName("dev.kusyaka.elections_mod.client.ClientEvents");
-            boolean spectating = events.getField("spectatingElection").getBoolean(null);
-            if (spectating) {
-                Object spectator = events.getField("spectatorNation").get(null);
-                if (spectator != null && !String.valueOf(spectator).isBlank()) {
-                    nation = String.valueOf(spectator);
+            Object value = events.getField(fieldName).get(null);
+            return value instanceof Number number ? Math.max(0, number.intValue()) : 0;
+        } catch (ReflectiveOperationException | RuntimeException ignored) { return 0; }
+    }
+
+    private NationContext readNationContext() {
+        String nation = "";
+        if ("autonomy".equals(specialMode)) {
+            nation = switch (specialRegion) {
+                case "crimea" -> "UKRAINE";
+                case "gagauzia" -> "MOLDOVA";
+                case "vojvodina" -> "SERBIA";
+                default -> "";
+            };
+        } else if ("referendum".equals(specialMode)) {
+            nation = switch (specialRegion) {
+                case "montenegro" -> "MONTENEGRO";
+                case "dagestan", "yakutia", "bashkortostan" -> "RUSSIA";
+                case "bougainville" -> "PAPUA_NEW_GUINEA";
+                case "palestine" -> "ISRAEL";
+                case "wales", "scotland", "northern_ireland" -> "UNITED_KINGDOM";
+                case "texas" -> "USA";
+                case "quebec" -> "CANADA";
+                case "ruthenia" -> "UKRAINE";
+                default -> "";
+            };
+        }
+        if (nation.isBlank()) {
+            try {
+                Class<?> events = Class.forName("dev.kusyaka.elections_mod.client.ClientEvents");
+                boolean spectating = events.getField("spectatingElection").getBoolean(null);
+                if (spectating) {
+                    Object spectator = events.getField("spectatorNation").get(null);
+                    if (spectator != null && !String.valueOf(spectator).isBlank()) nation = String.valueOf(spectator);
                 }
-            }
-            if (nation.isBlank()) {
-                // Prefer the authoritative nation synchronized from the live server profile.
-                // Use the main mod's directory only as a startup fallback before the first packet.
-                if (RegionalNationState.hasReceived()) {
-                    if (RegionalNationState.profileComplete()) nation = RegionalNationState.nation();
-                } else {
-                    Object directory = events.getField("partyDirectory").get(null);
-                    if (directory != null) {
-                        Object value = directory.getClass().getMethod("getString", String.class).invoke(directory, "nation");
-                        if (value != null) nation = String.valueOf(value);
+                if (nation.isBlank()) {
+                    // Prefer the authoritative nation synchronized from the live server profile.
+                    if (RegionalNationState.hasReceived()) {
+                        if (RegionalNationState.profileComplete()) nation = RegionalNationState.nation();
+                    } else {
+                        Object directory = events.getField("partyDirectory").get(null);
+                        if (directory != null) {
+                            Object value = directory.getClass().getMethod("getString", String.class).invoke(directory, "nation");
+                            if (value != null) nation = String.valueOf(value);
+                        }
                     }
                 }
-            }
-        } catch (ReflectiveOperationException ignored) { }
+            } catch (ReflectiveOperationException ignored) { }
+        }
         nation = nation == null ? "" : nation.trim().toUpperCase(Locale.ROOT);
         String display = nation.isBlank() ? "страна не определена"
                 : Component.translatable("nation.elections_mod." + nation.toLowerCase(Locale.ROOT)).getString();
@@ -505,7 +629,8 @@ public final class RegionalMapScreen extends Screen {
             JsonArray cityArray = root.getAsJsonArray("cities");
             for (JsonElement element : cityArray) {
                 JsonObject city = element.getAsJsonObject();
-                if (city.get("population").getAsInt() < 15_000) continue;
+                String mapRole = stringOr(city, "mapRole", "TOWN");
+                if (city.get("population").getAsInt() < 15_000 && !mapRole.equals("REGIONAL_CENTER_APPROX")) continue;
                 cities.add(new City(
                         city.get("id").getAsInt(), city.get("name").getAsString(),
                         city.get("x").getAsInt(), city.get("y").getAsInt(),
@@ -514,13 +639,16 @@ public final class RegionalMapScreen extends Screen {
                         city.has("districtCenter") && city.get("districtCenter").getAsBoolean(),
                         city.has("capital") && city.get("capital").getAsBoolean(),
                         city.has("majorCity") && city.get("majorCity").getAsBoolean(),
-                        stringOr(city, "mapRole", "TOWN")
+                        mapRole
                 ));
             }
             JsonObject boundary = root.getAsJsonObject("boundary");
             String source = boundary == null ? "geoBoundaries" : stringOr(boundary, "source", "geoBoundaries");
             String year = boundary == null ? "" : stringOr(boundary, "year", "");
             mapData = new MapData(selectedNationName, iso, mapWidth, mapHeight, regions, cities, source, year);
+            if ("autonomy".equals(specialMode) || "referendum".equals(specialMode)) {
+                for (int i = 0; i < regions.size(); i++) if (matchesSpecialRegion(regions.get(i).name())) selectedRegionId = i;
+            }
         } catch (Exception exception) {
             mapData = null;
             return;
@@ -537,33 +665,170 @@ public final class RegionalMapScreen extends Screen {
         }
     }
 
+    private boolean matchesSpecialRegion(String name) {
+        String value = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        return switch (specialRegion) {
+            case "crimea" -> value.contains("crimea") || value.contains("крым");
+            case "gagauzia" -> value.contains("gagauz") || value.contains("гагауз");
+            case "vojvodina" -> value.contains("vojvod") || value.contains("воевод");
+            case "montenegro" -> value.contains("montenegro") || value.contains("черногор");
+            case "dagestan" -> value.contains("dagestan") || value.contains("дагест");
+            case "yakutia" -> value.contains("sakha") || value.contains("yakut") || value.contains("саха") || value.contains("якут");
+            case "bashkortostan" -> value.contains("bashkort") || value.contains("башкор");
+            case "bougainville" -> value.contains("bougainville");
+            case "palestine" -> value.contains("palest") || value.contains("палест");
+            case "wales" -> value.contains("wales") || value.contains("уэльс");
+            case "scotland" -> value.contains("scotland") || value.contains("шотланд");
+            case "northern_ireland" -> value.contains("northern ireland") || value.contains("северная ирланд");
+            case "texas" -> value.contains("texas") || value.contains("техас");
+            case "quebec" -> value.contains("quebec") || value.contains("квебек");
+            case "ruthenia" -> value.contains("ruthen") || value.contains("русин") || value.contains("закарпат");
+            default -> false;
+        };
+    }
+
     private static String stringOr(JsonObject object, String key, String fallback) {
         return object.has(key) && !object.get(key).isJsonNull() ? object.get(key).getAsString() : fallback;
     }
 
     private void rebuildColoredMap() {
         if (regionIdMask == null || mapData == null) return;
+        RegionPaint[] paints = new RegionPaint[mapData.regions().size()];
         regionColors = new int[mapData.regions().size()];
-        for (int i = 0; i < mapData.regions().size(); i++) {
-            List<Result> results = resultsFor("region:" + mapData.regions().get(i).id());
-            regionColors[i] = !liveElection ? 0xFF777F85
-                    : results.isEmpty() ? 0xFF536A78 : candidateColor(results.get(0).candidate());
+        boolean[] specialMatches = new boolean[mapData.regions().size()];
+        boolean hasSpecialMatch = false;
+        if ("autonomy".equals(specialMode) || "referendum".equals(specialMode)) {
+            for (int i = 0; i < mapData.regions().size(); i++) {
+                specialMatches[i] = matchesSpecialRegion(mapData.regions().get(i).name());
+                hasSpecialMatch |= specialMatches[i];
+            }
         }
+        for (int i = 0; i < mapData.regions().size(); i++) {
+            Region region = mapData.regions().get(i);
+            List<Result> regional = resultsFor("region:" + region.id());
+            List<City> cities = citiesForRegion(region);
+            Map<String, Integer> votes = new HashMap<>();
+            Map<String, Integer> sumX = new HashMap<>();
+            Map<String, Candidate> candidatesByKey = new HashMap<>();
+            for (City city : cities) {
+                List<Result> cityResults = cityResults(city);
+                if (cityResults.isEmpty()) continue;
+                Candidate winner = cityResults.get(0).candidate();
+                String key = winner.party() == null || winner.party().isBlank() ? winner.id() : winner.party();
+                votes.merge(key, 1, Integer::sum);
+                sumX.merge(key, city.x(), Integer::sum);
+                candidatesByKey.put(key, winner);
+            }
+            Result first = regional.isEmpty() ? null : regional.get(0);
+            Result second = regional.size() < 2 ? null : regional.get(1);
+            Candidate primary = first == null ? null : first.candidate();
+            Candidate secondary = null;
+            int splitX = mapData.width() / 2;
+            boolean split = false;
+
+            if (!votes.isEmpty()) {
+                List<Map.Entry<String, Integer>> rankedCities = votes.entrySet().stream()
+                        .sorted(Map.Entry.<String, Integer>comparingByValue().reversed()).toList();
+                Map.Entry<String, Integer> cityLeader = rankedCities.get(0);
+                if (cities.size() >= 3 && cityLeader.getValue() >= Math.ceil(cities.size() * 0.70D)) {
+                    primary = candidatesByKey.get(cityLeader.getKey());
+                } else if (second != null && (first.share() - second.share()) <= 0.012D
+                        && rankedCities.size() >= 2) {
+                    String keyA = rankedCities.get(0).getKey();
+                    String keyB = rankedCities.get(1).getKey();
+                    Candidate a = candidatesByKey.get(keyA);
+                    Candidate b = candidatesByKey.get(keyB);
+                    if (a != null && b != null && !keyA.equals(keyB)) {
+                        primary = a;
+                        secondary = b;
+                        int avgA = sumX.getOrDefault(keyA, mapData.width() / 3) / Math.max(1, votes.get(keyA));
+                        int avgB = sumX.getOrDefault(keyB, (mapData.width() * 2) / 3) / Math.max(1, votes.get(keyB));
+                        splitX = Mth.clamp((avgA + avgB) / 2, 1, mapData.width() - 1);
+                        split = true;
+                    }
+                }
+            }
+            if (primary == null && !regional.isEmpty()) primary = regional.get(0).candidate();
+            int primaryColor = primary == null ? 0xFF777F85 : candidateColor(primary);
+            int secondaryColor = secondary == null ? primaryColor : candidateColor(secondary);
+            boolean specialDim = hasSpecialMatch && !specialMatches[i];
+            if (specialDim) { primaryColor = 0xFF777F85; secondaryColor = primaryColor; split = false; }
+            regionColors[i] = !liveElection && regional.isEmpty() ? 0xFF777F85 : primaryColor;
+            paints[i] = new RegionPaint(primaryColor, secondaryColor, splitX, split, specialDim,
+                    region.theme() == null ? "grass" : region.theme());
+        }
+
         NativeImage output = new NativeImage(mapData.width(), mapData.height(), true);
         for (int y = 0; y < mapData.height(); y++) {
             for (int x = 0; x < mapData.width(); x++) {
                 int regionId = regionIdMask.getPixelRGBA(x, y) & 0xFF;
-                if (regionId <= 0 || regionId > regionColors.length) {
+                if (regionId <= 0 || regionId > paints.length) {
                     output.setPixelRGBA(x, y, 0);
                     continue;
                 }
-                output.setPixelRGBA(x, y, toAbgr(regionColors[regionId - 1]));
+                RegionPaint paint = paints[regionId - 1];
+                int terrain = terrainColor(paint.theme(), x, y);
+                int overlay = paint.split() && x > paint.splitX() ? paint.secondary() : paint.primary();
+                int overlayAlpha = paint.dimmed() ? 42 : liveElection ? 126 : 84;
+                int blended = blendArgb(terrain, overlay, overlayAlpha);
+                output.setPixelRGBA(x, y, toAbgr(blended));
             }
         }
         Minecraft minecraft = Minecraft.getInstance();
         if (coloredMapLocation != null) minecraft.getTextureManager().release(coloredMapLocation);
         coloredMap = new DynamicTexture(output);
         coloredMapLocation = minecraft.getTextureManager().register("regional_elections/map_" + loadedIso.toLowerCase(Locale.ROOT), coloredMap);
+    }
+
+    private static int terrainColor(String theme, int x, int y) {
+        // Small deterministic terrain motifs are baked into the map image itself.
+        // They remain under the translucent election colour instead of changing
+        // the whole panel background when a region is selected.
+        int fine = Math.floorMod(x * 37 + y * 73 + (x * y) % 97, 19) - 9;
+        int cellX = Math.floorDiv(x, 11);
+        int cellY = Math.floorDiv(y, 11);
+        int patch = Math.floorMod(cellX * 73856093 ^ cellY * 19349663, 17);
+        int r, g, b;
+        switch (theme.toLowerCase(Locale.ROOT)) {
+            case "snow" -> {
+                int shade = patch == 0 || patch == 7 ? -22 : patch == 3 ? 14 : 0;
+                r = 207 + shade; g = 221 + shade; b = 229 + shade;
+            }
+            case "taiga" -> {
+                int shade = patch < 6 ? -22 : patch == 9 ? 15 : 0;
+                r = 68 + shade; g = 94 + shade; b = 75 + shade;
+            }
+            case "steppe" -> {
+                int shade = Math.floorMod(x + y * 2, 47) < 5 ? 13 : patch == 2 ? -12 : 0;
+                r = 178 + shade; g = 159 + shade; b = 107 + shade;
+            }
+            case "desert" -> {
+                int dune = (int) Math.round(Math.sin((x + Math.sin(y * 0.018D) * 24.0D) * 0.035D) * 12.0D);
+                r = 202 + dune; g = 175 + dune; b = 119 + dune;
+            }
+            case "mountain" -> {
+                int ridge = Math.floorMod(x * 3 + y * 5 + patch * 7, 41) < 4 ? -18 : 0;
+                r = 127 + ridge; g = 132 + ridge; b = 126 + ridge;
+            }
+            case "tropical" -> {
+                int leaf = patch < 5 ? -17 : patch == 11 ? 18 : 0;
+                r = 77 + leaf; g = 132 + leaf; b = 84 + leaf;
+            }
+            default -> {
+                int grass = patch == 0 || patch == 8 ? -13 : patch == 4 ? 11 : 0;
+                r = 101 + grass; g = 139 + grass; b = 97 + grass;
+            }
+        }
+        return 0xFF000000 | (Mth.clamp(r + fine, 0, 255) << 16)
+                | (Mth.clamp(g + fine, 0, 255) << 8) | Mth.clamp(b + fine, 0, 255);
+    }
+
+    private static int blendArgb(int base, int overlay, int alpha) {
+        int inv = 255 - alpha;
+        int r = (((base >> 16) & 255) * inv + ((overlay >> 16) & 255) * alpha) / 255;
+        int g = (((base >> 8) & 255) * inv + ((overlay >> 8) & 255) * alpha) / 255;
+        int b = ((base & 255) * inv + (overlay & 255) * alpha) / 255;
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
     }
 
     private static int toAbgr(int argb) {
@@ -621,12 +886,25 @@ public final class RegionalMapScreen extends Screen {
         int bottom = height - 12;
         g.fill(left, top, width - 12, bottom, 0xF0182634);
         g.fill(left, top, width - 12, top + 3, 0xFF67C6D9);
-        g.drawString(font, "РЕГИОНАЛЬНЫЕ ВЫБОРЫ", left + 14, top + 12, 0xFFF1F5F7, false);
-        String electionLabel = selectedElectionKind == ElectionKind.PARLIAMENT
+        String screenTitle = "autonomy".equals(specialMode) ? "ВЫБОРЫ В АВТОНОМИИ"
+                : "referendum".equals(specialMode) ? "РЕГИОНАЛЬНЫЙ РЕФЕРЕНДУМ" : "РЕГИОНАЛЬНЫЕ ВЫБОРЫ";
+        g.drawString(font, screenTitle, left + 14, top + 12, 0xFFF1F5F7, false);
+        String electionLabel = "referendum".equals(specialMode) ? "РЕФЕРЕНДУМ: " + specialRegion.toUpperCase(Locale.ROOT)
+                : selectedElectionKind == ElectionKind.PARLIAMENT
                 ? "ПАРЛАМЕНТСКИЕ ВЫБОРЫ" : Component.translatable("office.elections_mod." + resultOffice).getString().toUpperCase(Locale.ROOT);
         String statusText = resultStatus;
         g.drawString(font, font.plainSubstrByWidth(selectedNationName + "  •  " + electionLabel + "  •  " + statusText,
                 Math.max(120, width - 230)), left + 14, top + 29, 0xFF83C9D7, false);
+        int remainingTicks = selectedElectionKind == ElectionKind.PARLIAMENT
+                ? readClientInt("parliamentaryElectionTicks") : readClientInt("electionTicks");
+        if (!specialMode.isBlank() && specialDaysRemaining >= 0) {
+            String timer = "ДО ЗАВЕРШЕНИЯ: " + specialDaysRemaining + " дн.";
+            g.drawString(font, timer, width - font.width(timer) - 25, top + 18, 0xFFFFD58A, false);
+        } else if (liveElection && remainingTicks > 0) {
+            int seconds = (remainingTicks + 19) / 20;
+            String timer = String.format(Locale.ROOT, "ДО КОНЦА: %02d:%02d", seconds / 60, seconds % 60);
+            g.drawString(font, timer, width - font.width(timer) - 25, top + 18, 0xFFFFD58A, false);
+        }
 
         if (hasOtherElectionView()) {
             int roundX = width - 190;
@@ -670,13 +948,6 @@ public final class RegionalMapScreen extends Screen {
             return;
         }
 
-        if (selectedElectionKind == ElectionKind.PARLIAMENT) {
-            g.drawCenteredString(font, "Карта регионов не используется для парламентских выборов", x + w / 2, y + h / 2 - 5, 0xFFB9C8D0);
-            g.drawCenteredString(font, "Переключитесь на исполнительные выборы для просмотра карты", x + w / 2, y + h / 2 + 12, 0xFF718894);
-            g.disableScissor();
-            return;
-        }
-
         MapTransform transform = mapTransform(x, y, w, h);
         // Use the scaled blit overload: destination dimensions are separate from
         // the complete source rectangle. Passing transform.width/height as the
@@ -689,6 +960,7 @@ public final class RegionalMapScreen extends Screen {
         }
 
         for (City city : mapData.cities()) {
+            if (!specialMode.isBlank() && selectedRegionId >= 0 && city.regionId() - 1 != selectedRegionId) continue;
             // Auxiliary settlements appear only after zoom-in; administrative seats stay visible.
             if ("TOWN".equals(city.mapRole()) && zoom < 1.35D) continue;
             int cityX = cityScreenX(city, transform);
@@ -730,18 +1002,8 @@ public final class RegionalMapScreen extends Screen {
     }
 
     private void drawMapBackground(GuiGraphics g, int x, int y, int w, int h) {
-        boolean winter = mapData != null && "RUS".equals(mapData.iso())
-                && selectedRegionId >= 0 && selectedRegionId < mapData.regions().size()
-                && "snow".equalsIgnoreCase(mapData.regions().get(selectedRegionId).theme());
-        ResourceLocation texture = winter ? SNOW_BACKGROUND : GRASS_BACKGROUND;
-        int tile = 256;
-        for (int tileY = y; tileY < y + h; tileY += tile) {
-            for (int tileX = x; tileX < x + w; tileX += tile) {
-                int drawW = Math.min(tile, x + w - tileX);
-                int drawH = Math.min(tile, y + h - tileY);
-                g.blit(texture, tileX, tileY, 0.0F, 0.0F, drawW, drawH, tile, tile);
-            }
-        }
+        // The per-region terrain is baked into coloredMap; keep the map frame neutral.
+        g.fill(x, y, x + w, y + h, 0xFF17232D);
     }
 
     private void drawMapCandidateHead(GuiGraphics g, Candidate candidate, int cityX, int cityY, int color, int size) {
@@ -815,10 +1077,11 @@ public final class RegionalMapScreen extends Screen {
             Result result = regionResults.get(i);
             int rowY = resultY + i * 34;
             drawCandidatePortrait(g, result.candidate(), x + 9, rowY);
-            g.drawString(font, (i + 1) + ". " + font.plainSubstrByWidth(result.candidate().name(), Math.max(40, w - 98)),
-                    x + 42, rowY + 1, i == 0 ? 0xFFFFD58A : 0xFFE4EDF1, false);
-            g.drawString(font, font.plainSubstrByWidth(result.candidate().party(), Math.max(40, w - 98)),
-                    x + 42, rowY + 14, 0xFF9FB5C0, false);
+            g.fill(x + 34, rowY + 7, x + 40, rowY + 13, candidateColor(result.candidate()));
+            g.drawString(font, (i + 1) + ". " + font.plainSubstrByWidth(result.candidate().name(), Math.max(40, w - 106)),
+                    x + 45, rowY + 1, i == 0 ? 0xFFFFD58A : 0xFFE4EDF1, false);
+            g.drawString(font, font.plainSubstrByWidth(result.candidate().party(), Math.max(40, w - 106)),
+                    x + 45, rowY + 14, 0xFF9FB5C0, false);
             String percent = String.format(Locale.ROOT, "%.1f%%", result.share() * 100.0D);
             g.drawString(font, percent, x + w - font.width(percent) - 8, rowY + 14,
                     candidateColor(result.candidate()), false);
@@ -872,7 +1135,8 @@ public final class RegionalMapScreen extends Screen {
             String rankLabel = !liveElection && i == 0 ? "ПОБЕДИТЕЛЬ: " : (i + 1) + ". ";
             g.drawString(font, font.plainSubstrByWidth(rankLabel + result.candidate().name(), w - 76),
                     x + 33, row + 1, i == 0 ? 0xFFFFD58A : 0xFFE4EDF1, false);
-            g.drawString(font, font.plainSubstrByWidth(result.candidate().party(), w - 76), x + 33, row + 14, 0xFF9FB5C0, false);
+            g.fill(x + 33, row + 18, x + 39, row + 24, candidateColor(result.candidate()));
+            g.drawString(font, font.plainSubstrByWidth(result.candidate().party(), w - 84), x + 42, row + 14, 0xFF9FB5C0, false);
             String percent = String.format(Locale.ROOT, "%.1f%%", result.share() * 100.0D);
             String detail = selectedElectionKind == ElectionKind.PARLIAMENT
                     ? percent + " · " + result.candidate().seats() + " мест" : percent;
@@ -917,7 +1181,8 @@ public final class RegionalMapScreen extends Screen {
             g.drawString(font, font.plainSubstrByWidth(region.name(), w), x, metaY, 0xFF83C9D7, false);
             metaY += 13;
         }
-        g.drawString(font, "Население: " + compactPopulation(city.population()), x, metaY, 0xFF9FB5C0, false);
+        g.drawString(font, city.population() > 0 ? "Население: " + compactPopulation(city.population())
+                : "Тип точки: условный центр региона", x, metaY, 0xFF9FB5C0, false);
         metaY += 19;
         g.fill(x, metaY, x + w, metaY + 1, 0xFF3B5969);
         String resultHeading = liveElection
@@ -936,10 +1201,11 @@ public final class RegionalMapScreen extends Screen {
             Result result = results.get(i);
             int row = rowY + i * 43;
             drawCandidatePortrait(g, result.candidate(), x, row);
-            String candidateName = font.plainSubstrByWidth((i == 0 ? "1. " : (i + 1) + ". ") + result.candidate().name(), w - 66);
-            g.drawString(font, candidateName, x + 31, row + 1, 0xFFE4EDF1, false);
-            String party = font.plainSubstrByWidth(result.candidate().party(), w - 66);
-            g.drawString(font, party, x + 31, row + 13, 0xFF9FB5C0, false);
+            g.fill(x + 29, row + 7, x + 35, row + 13, candidateColor(result.candidate()));
+            String candidateName = font.plainSubstrByWidth((i == 0 ? "1. " : (i + 1) + ". ") + result.candidate().name(), w - 73);
+            g.drawString(font, candidateName, x + 38, row + 1, 0xFFE4EDF1, false);
+            String party = font.plainSubstrByWidth(result.candidate().party(), w - 73);
+            g.drawString(font, party, x + 38, row + 13, 0xFF9FB5C0, false);
             g.fill(x + 31, row + 28, x + w - 8, row + 34, 0xFF293B49);
             int barW = (int) ((w - 39) * result.share());
             g.fill(x + 31, row + 28, x + 31 + barW, row + 34, candidateColor(result.candidate()));
@@ -960,14 +1226,17 @@ public final class RegionalMapScreen extends Screen {
 
     private List<Result> calculateResultsFor(String key) {
         List<Candidate> pool = activeCandidatePool();
+        if (pool.isEmpty()) return List.of();
+        double supportTotal = pool.stream().mapToDouble(this::safeSupport).sum();
+        if (supportTotal <= 0.0D) return List.of();
         List<Result> result = new ArrayList<>();
         double total = 0.0D;
         for (Candidate candidate : pool) {
-            double share = Math.max(0.001D, safeSupport(candidate) + localSwing(key, candidate));
+            double baseShare = safeSupport(candidate) / supportTotal;
+            double share = Math.max(0.001D, baseShare + localSwing(key, candidate));
             result.add(new Result(candidate, share));
             total += share;
         }
-        if (total <= 0.0D) return List.of();
         List<Result> normalized = new ArrayList<>();
         for (Result value : result) normalized.add(new Result(value.candidate(), value.share() / total));
         normalized.sort(Comparator.comparingDouble(Result::share).reversed());
@@ -1000,10 +1269,21 @@ public final class RegionalMapScreen extends Screen {
     }
 
     private double localSwing(String key, Candidate candidate) {
-        int seed = Objects.hash(snapshotSeed, mapData == null ? "" : mapData.iso(), key,
-                candidate.id(), secondRoundView ? 2 : 1);
+        // Preserve local political preferences between rounds. A large national
+        // lead sharply reduces local swings, so a 60/39 landslide is not painted
+        // as a complete winner-takes-all map while close contests can stay split.
+        List<Candidate> pool = activeCandidatePool();
+        double total = pool.stream().mapToDouble(this::safeSupport).sum();
+        double gap = 0.0D;
+        if (pool.size() >= 2 && total > 0.0D) {
+            List<Candidate> ordered = pool.stream().sorted(Comparator.comparingDouble(this::safeSupport).reversed()).toList();
+            gap = Math.abs(safeSupport(ordered.get(0)) - safeSupport(ordered.get(1))) / total;
+        }
+        double amplitude = secondRoundView ? Mth.clamp(0.12D - gap * 0.48D, 0.012D, 0.12D) : 0.055D;
+        String stableSeed = snapshotSeed.replace(":second", ":first").replace(":II", ":I");
+        int seed = Objects.hash(stableSeed, mapData == null ? "" : mapData.iso(), key, candidate.id());
         double normalized = Math.floorMod(seed, 2001) / 1000.0D - 1.0D;
-        return normalized * 0.055D;
+        return normalized * amplitude;
     }
 
     private int regionColor(int regionIndex) {
@@ -1011,17 +1291,57 @@ public final class RegionalMapScreen extends Screen {
         return regionColors[regionIndex];
     }
 
-    /** One canonical colour source for the standings, map regions and city markers. */
+    /** One canonical colour source for the map, markers and standings. Prefer
+     * the exact 0.7.1 party palette index stored in partyDirectory. */
     private int candidateColor(Candidate candidate) {
         String partyKey = candidate.party() == null || candidate.party().isBlank()
                 ? candidate.id() : candidate.party().trim().toLowerCase(Locale.ROOT);
-        // Party identity, not election type or candidate identity, owns the hue.
-        // This keeps a party's colour stable in executive and parliamentary views.
         return candidateColorCache.computeIfAbsent(partyKey, key -> {
-            int hash = key.hashCode();
-            float hue = Math.floorMod(hash, 360) / 360.0F;
-            return 0xFF000000 | (java.awt.Color.HSBtoRGB(hue, 0.72F, 0.92F) & 0x00FFFFFF);
+            int index = candidate.colorIndex();
+            if (index < 0) index = fallbackColorIndex(key);
+            try {
+                Class<?> palette = Class.forName("dev.kusyaka.elections_mod.data.ParliamentColors");
+                Object rgb = palette.getMethod("color", int.class).invoke(null, index);
+                if (rgb instanceof Number number) return number.intValue() | 0xFF000000;
+            } catch (ReflectiveOperationException | RuntimeException ignored) { }
+            return PARLIAMENT_COLORS[Math.floorMod(index, PARLIAMENT_COLORS.length)];
         });
+    }
+
+    private int fallbackColorIndex(String partyKey) {
+        Integer existing = fallbackPartyColorIndexes.get(partyKey);
+        if (existing != null) return existing;
+        boolean[] used = new boolean[24];
+        for (int index : fallbackPartyColorIndexes.values()) used[Math.floorMod(index, used.length)] = true;
+        int start = Math.floorMod(partyKey.hashCode(), used.length);
+        for (int offset = 0; offset < used.length; offset++) {
+            int candidate = (start + offset) % used.length;
+            if (!used[candidate]) {
+                fallbackPartyColorIndexes.put(partyKey, candidate);
+                return candidate;
+            }
+        }
+        return start;
+    }
+
+    private static CompoundTag readCurrentDirectory() {
+        try {
+            Class<?> events = Class.forName("dev.kusyaka.elections_mod.client.ClientEvents");
+            Object directory = events.getField("partyDirectory").get(null);
+            return directory instanceof CompoundTag tag ? tag : new CompoundTag();
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return new CompoundTag();
+        }
+    }
+
+    private static int partyColorIndex(CompoundTag directory, String partyId) {
+        if (directory == null || partyId == null || partyId.isBlank()) return -1;
+        ListTag parties = directory.getList("parties", 10);
+        for (int i = 0; i < parties.size(); i++) {
+            CompoundTag party = parties.getCompound(i);
+            if (partyId.equals(party.getString("id"))) return party.getInt("parliamentColor");
+        }
+        return -1;
     }
 
     private ResourceLocation portraitTexture(Candidate candidate) {
@@ -1063,6 +1383,7 @@ public final class RegionalMapScreen extends Screen {
     }
 
     private static String compactPopulation(int population) {
+        if (population <= 0) return "центр";
         if (population >= 1_000_000) return String.format(Locale.ROOT, "%.1f млн", population / 1_000_000.0D);
         if (population >= 10_000) return Math.round(population / 1000.0D) + " тыс.";
         if (population >= 1_000) return String.format(Locale.ROOT, "%.1f тыс.", population / 1000.0D);
@@ -1263,6 +1584,7 @@ public final class RegionalMapScreen extends Screen {
     private record Result(Candidate candidate, double share) {}
     private record MapData(String country, String iso, int width, int height, List<Region> regions,
                            List<City> cities, String source, String year) {}
+    private record RegionPaint(int primary, int secondary, int splitX, boolean split, boolean dimmed, String theme) {}
     private record MapTransform(int x, int y, int width, int height) {}
     private record MapViewport(int x, int y, int width, int height) {}
 }

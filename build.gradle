@@ -6,7 +6,7 @@ plugins {
 }
 
 group = 'dev.kusyaka'
-version = '0.3.8'
+version = '0.3.9'
 base.archivesName = 'regional_elections'
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
@@ -47,7 +47,7 @@ jar {
 
 tasks.register('verifyGeographyAssets') {
     doLast {
-        def isoCodes = ['ukr','blr','rus','tur','fra','usa','deu','ita','esp','pol','cze','svk','rou','hun','bgr','grc','srb','alb','svn','hrv','est','ltu','mda','isr','cyp','geo','arm','kaz','aus']
+        def isoCodes = ['ukr','blr','rus','tur','fra','usa','deu','ita','esp','pol','cze','svk','rou','hun','bgr','grc','srb','alb','svn','hrv','est','ltu','mda','isr','cyp','geo','arm','kaz','aus','lva','bih','gbr','dnk','aze','mne','can','png']
         def root = file('src/main/resources/assets/regional_elections')
         def missing = []
         def invalid = []
@@ -74,7 +74,7 @@ tasks.register('verifyGeographyAssets') {
                             outline.width != data.width || outline.height != data.height) {
                             invalid << "${iso}: map PNG dimensions do not match geography JSON"
                         }
-                        def allowedRoles = ['REGIONAL_CENTER', 'REGIONAL_CENTER_FALLBACK', 'DISTRICT_CENTER', 'DISTRICT_CENTER_FALLBACK', 'TOWN'] as Set
+                        def allowedRoles = ['REGIONAL_CENTER', 'REGIONAL_CENTER_FALLBACK', 'DISTRICT_CENTER', 'DISTRICT_CENTER_FALLBACK', 'TOWN', 'REGIONAL_CENTER_APPROX'] as Set
                         if (data.cities.any { !(it.mapRole in allowedRoles) }) {
                             invalid << "${iso}: city list contains an unknown or unfiltered map role"
                         }

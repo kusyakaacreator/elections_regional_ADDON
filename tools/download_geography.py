@@ -43,6 +43,9 @@ COUNTRIES = [
     ("EST", "Эстония"), ("LTU", "Литва"), ("MDA", "Молдова"),
     ("ISR", "Израиль"), ("CYP", "Кипр"), ("GEO", "Грузия"),
     ("ARM", "Армения"), ("KAZ", "Казахстан"), ("AUS", "Австралия"),
+    ("LVA", "Латвия"), ("BIH", "Босния и Герцеговина"), ("GBR", "Великобритания"),
+    ("DNK", "Дания"), ("AZE", "Азербайджан"), ("MNE", "Черногория"),
+    ("CAN", "Канада"), ("PNG", "Папуа — Новая Гвинея"),
 ]
 # GeoNames uses ISO-3166 alpha-2 country codes in cities1000.txt/admin2Codes.txt.
 COUNTRY_ISO2 = {
@@ -52,7 +55,9 @@ COUNTRY_ISO2 = {
     "GRC": "GR", "SRB": "RS", "ALB": "AL", "SVN": "SI",
     "HRV": "HR", "EST": "EE", "LTU": "LT", "MDA": "MD",
     "ISR": "IL", "CYP": "CY", "GEO": "GE", "ARM": "AM",
-    "KAZ": "KZ", "AUS": "AU",
+    "KAZ": "KZ", "AUS": "AU", "LVA": "LV", "BIH": "BA",
+    "GBR": "GB", "DNK": "DK", "AZE": "AZ", "MNE": "ME",
+    "CAN": "CA", "PNG": "PG",
 }
 
 # A few familiar Cyrillic labels for the Ukrainian map; all other labels retain
@@ -72,7 +77,7 @@ CITY_LABELS = {
 
 
 def fetch_json(url: str) -> dict[str, Any]:
-    req = urllib.request.Request(url, headers={"User-Agent": "RegionalElectionsAddon/0.3.2 (Minecraft mod data build)"})
+    req = urllib.request.Request(url, headers={"User-Agent": "RegionalElectionsAddon/0.3.9 (Minecraft mod data build)"})
     with urllib.request.urlopen(req, timeout=90) as response:
         return json.loads(response.read().decode("utf-8"))
 
@@ -81,7 +86,7 @@ def download(url: str, destination: Path) -> Path:
     if destination.exists() and destination.stat().st_size > 0:
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "RegionalElectionsAddon/0.3.2"})
+    req = urllib.request.Request(url, headers={"User-Agent": "RegionalElectionsAddon/0.3.9"})
     temp = destination.with_suffix(destination.suffix + ".part")
     with urllib.request.urlopen(req, timeout=180) as response, temp.open("wb") as out:
         while chunk := response.read(1024 * 1024):
@@ -330,6 +335,51 @@ def select_map_cities(cities: list[dict[str, Any]]) -> list[dict[str, Any]]:
                                  -int(c["population"])))
     return selected
 
+def add_empty_region_centres(cities: list[dict[str, Any]], features: list[dict[str, Any]],
+                              bounds: tuple[float, float, float, float], size: tuple[int, int],
+                              country_iso: str) -> list[dict[str, Any]]:
+    """Add clearly-labelled map-centre proxies only when a region has no city >=15k.
+
+    These are not invented towns or population counts: they are geometric anchor
+    points labelled as approximate regional centres so every region remains clickable.
+    """
+    present = {int(city["regionId"]) for city in cities}
+    result = list(cities)
+    for index, feature in enumerate(features, start=1):
+        if index in present:
+            continue
+        geometry = feature.get("geometry") or {}
+        candidate = None
+        if shape is not None:
+            try:
+                point = shape(geometry).representative_point()
+                candidate = (float(point.x), float(point.y))
+            except Exception:
+                candidate = None
+        if candidate is None:
+            rings = [ring for polygon in iter_rings(geometry) for ring in polygon[:1] if ring]
+            if not rings:
+                continue
+            largest = max(rings, key=len)
+            candidate = (sum(float(point[0]) for point in largest) / len(largest),
+                         sum(float(point[1]) for point in largest) / len(largest))
+        lon, lat = candidate
+        px, py = project(lon, lat, bounds, size, 24)
+        props = feature.get("properties") or {}
+        region_name = str(props.get("shapeName") or props.get("name") or props.get("region") or f"Region {index}")
+        result.append({
+            "id": -(index * 1000000 + len(country_iso)),
+            "name": f"{region_name} — центр региона",
+            "nameSource": region_name,
+            "x": px, "y": py, "regionId": index,
+            "admin2Code": "", "district": "", "population": 0,
+            "featureCode": "PPLA", "districtCenter": False, "capital": False,
+            "majorCity": False, "lat": lat, "lon": lon,
+            "mapRole": "REGIONAL_CENTER_APPROX",
+        })
+    return result
+
+
 def local_name(country: str, name: str) -> str:
     if country != "UKR":
         return name
@@ -360,7 +410,7 @@ def main() -> None:
     all_city_rows = get_city_rows()
     admin2_names = get_admin2_names()
     attribution = [
-        "Regional Elections Addon 0.3.2 — geographic data attribution",
+        "Regional Elections Addon 0.3.9 — geographic data attribution",
         "",
         "Administrative boundaries: geoBoundaries gbOpen (ADM1 for most countries; Italy uses ADM2 for its 20 regions; Greece uses ADM2 for its 13 peripheries).",
         "Per-country source name, source year, licence and source URL are embedded in each geography JSON file.",
@@ -408,14 +458,28 @@ def main() -> None:
         for idx, feature in enumerate(features, start=1):
             props = feature.get("properties") or {}
             name = str(props.get("shapeName") or props.get("name") or props.get("region") or props.get("shapeISO") or f"Region {idx}")
-            # Siberian and Far-Eastern Russian regions use a winter backdrop;
-            # all other regions use the neutral grass field.
+            # Terrain is baked into the map texture itself, not swapped only
+            # when a user selects a region. Themes are intentionally broad and
+            # deterministic; map overlay colors remain translucent above them.
+            ring_points = [point for polygon in iter_rings(feature["geometry"])
+                           for ring in polygon[:1] for point in ring]
+            avg_lon = sum(float(point[0]) for point in ring_points) / max(1, len(ring_points))
+            avg_lat = sum(float(point[1]) for point in ring_points) / max(1, len(ring_points))
             theme = "grass"
-            if iso == "RUS":
-                geometry_points = [float(point[0]) for polygon in iter_rings(feature["geometry"])
-                                   for ring in polygon[:1] for point in ring]
-                if geometry_points and sum(geometry_points) / len(geometry_points) >= 60.0:
-                    theme = "snow"
+            if iso in {"RUS", "CAN"} and avg_lat >= 65:
+                theme = "snow"
+            elif iso in {"RUS", "CAN"} and avg_lat >= 50:
+                theme = "taiga"
+            elif iso in {"LVA", "EST", "DNK"} and avg_lat >= 56:
+                theme = "snow"
+            elif iso in {"KAZ", "AZE"} and avg_lat >= 38:
+                theme = "steppe"
+            elif iso in {"ISR"} or (iso == "AUS" and -34 <= avg_lat <= -20) or (iso == "KAZ" and avg_lat < 43):
+                theme = "desert"
+            elif iso in {"GEO", "ARM", "ALB", "SVN"}:
+                theme = "mountain"
+            elif iso in {"PNG"} or (iso == "AUS" and avg_lat >= -20):
+                theme = "tropical"
             region_output.append({"id": idx, "name": name,
                                   "sourceId": str(props.get("shapeID") or props.get("shapeISO") or ""),
                                   "theme": theme})
@@ -433,7 +497,7 @@ def main() -> None:
                 outer = [project(float(p[0]), float(p[1]), bounds, size, 24) for p in polygon[0]]
                 if len(outer) >= 3:
                     id_draw.polygon(outer, fill=idx)
-                    line_draw.line(outer + [outer[0]], fill=(226, 235, 242, 235), width=2)
+                    line_draw.line(outer + [outer[0]], fill=(226, 235, 242, 215), width=1)
                 for hole in polygon[1:]:
                     hole_points = [project(float(p[0]), float(p[1]), bounds, size, 24) for p in hole]
                     if len(hole_points) >= 3:
@@ -471,6 +535,7 @@ def main() -> None:
                 "lon": lon,
             })
         city_candidates = select_map_cities(city_candidates)
+        city_candidates = add_empty_region_centres(city_candidates, features, bounds, size, iso)
 
         ids.save(MAP_DIR / f"{iso.lower()}_ids.png", optimize=True)
         outline.save(MAP_DIR / f"{iso.lower()}_outline.png", optimize=True)

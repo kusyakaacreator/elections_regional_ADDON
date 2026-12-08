@@ -1,7 +1,13 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-if not exist src\main\resources\assets\regional_elections\geography\aus.json (
+set MISSING_MAPS=0
+for %%I in (ukr blr rus tur fra usa deu ita esp pol cze svk rou hun bgr grc srb alb svn hrv est ltu mda isr cyp geo arm kaz aus lva bih gbr dnk aze mne can png) do (
+  if not exist src\main\resources\assets\regional_elections\geography\%%I.json set MISSING_MAPS=1
+  if not exist src\main\resources\assets\regional_elections\textures\maps\%%I_ids.png set MISSING_MAPS=1
+  if not exist src\main\resources\assets\regional_elections\textures\maps\%%I_outline.png set MISSING_MAPS=1
+)
+if "%MISSING_MAPS%"=="1" (
   where py >nul 2>nul
   if errorlevel 1 (
     echo Python launcher was not found. Install Python 3.10 or newer.
@@ -17,5 +23,5 @@ if not exist src\main\resources\assets\regional_elections\geography\aus.json (
 call gradlew.bat build --no-daemon
 if errorlevel 1 exit /b 1
 echo.
-echo Build complete: build\libs\regional_elections-0.3.7.jar
+echo Build complete: build\libs\regional_elections-0.3.9.jar
 endlocal
