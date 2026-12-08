@@ -57,7 +57,7 @@ public final class RegionalAddonEvents {
         g.fill(x, y, x + buttonWidth, y + 20, parliamentActive ? 0xFF343A40 : hovered ? 0xFF2E5666 : 0xFF233E4B);
         g.fill(x, y + 18, x + buttonWidth, y + 20, parliamentActive ? 0xFF68727A : 0xFF67C6D9);
         Component label = parliamentActive ? Component.literal("Карта выборов — недоступна во время выборов в парламент") : BUTTON_TEXT;
-        g.drawCenteredString(Minecraft.getInstance().font, Minecraft.getInstance().font.plainSubstrByWidth(label, buttonWidth - 8), screen.width / 2, y + 6, parliamentActive ? 0xFFB2BAC0 : 0xFFF1F5F7);
+        g.drawCenteredString(Minecraft.getInstance().font, Minecraft.getInstance().font.plainSubstrByWidth(label.getString(), buttonWidth - 8), screen.width / 2, y + 6, parliamentActive ? 0xFFB2BAC0 : 0xFFF1F5F7);
 
         if (Util.getMillis() < denialMessageUntil) {
             int warningY = y + 25;
