@@ -274,7 +274,9 @@ public final class RegionalAddonEvents {
         try {
             Class<?> events = Class.forName("dev.kusyaka.elections_mod.client.ClientEvents");
             return readStaticBoolean(events, "parliamentaryElectionActive");
-        } catch (RuntimeException ignored) { return false; }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+    return false;
+}
     }
 
     private static boolean readStaticBoolean(Class<?> type, String fieldName) {
