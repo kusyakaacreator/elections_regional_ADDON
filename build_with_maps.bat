@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-if not exist src\main\resources\assets\regional_elections\geography\ukr.json (
+if not exist src\main\resources\assets\regional_elections\geography\aus.json (
   where py >nul 2>nul
   if errorlevel 1 (
     echo Python launcher was not found. Install Python 3.10 or newer.
@@ -17,5 +17,5 @@ if not exist src\main\resources\assets\regional_elections\geography\ukr.json (
 call gradlew.bat build --no-daemon
 if errorlevel 1 exit /b 1
 echo.
-echo Build complete: build\libs\regional_elections-0.3.6.jar
+echo Build complete: build\libs\regional_elections-0.3.7.jar
 endlocal

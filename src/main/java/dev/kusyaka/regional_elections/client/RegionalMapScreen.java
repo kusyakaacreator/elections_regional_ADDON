@@ -43,7 +43,13 @@ public final class RegionalMapScreen extends Screen {
             Map.entry("CZECHIA", "CZE"), Map.entry("SLOVAKIA", "SVK"),
             Map.entry("ROMANIA", "ROU"), Map.entry("HUNGARY", "HUN"),
             Map.entry("BULGARIA", "BGR"), Map.entry("GREECE", "GRC"),
-            Map.entry("SERBIA", "SRB")
+            Map.entry("SERBIA", "SRB"),
+            Map.entry("ALBANIA", "ALB"), Map.entry("SLOVENIA", "SVN"),
+            Map.entry("CROATIA", "HRV"), Map.entry("ESTONIA", "EST"),
+            Map.entry("LITHUANIA", "LTU"), Map.entry("MOLDOVA", "MDA"),
+            Map.entry("ISRAEL", "ISR"), Map.entry("CYPRUS", "CYP"),
+            Map.entry("GEORGIA", "GEO"), Map.entry("ARMENIA", "ARM"),
+            Map.entry("KAZAKHSTAN", "KAZ"), Map.entry("AUSTRALIA", "AUS")
     );
     private static final ResourceLocation GRASS_BACKGROUND =
             new ResourceLocation("regional_elections", "textures/maps/background_grass.png");
@@ -57,7 +63,7 @@ public final class RegionalMapScreen extends Screen {
     };
     private static final DateTimeFormatter ELECTION_DATE_FORMAT = DateTimeFormatter.ofPattern("dd.MM.uuuu", Locale.ROOT);
     private static final double MIN_ZOOM = 0.88D;
-    private static final double MAX_ZOOM = 4.0D;
+    private static final double MAX_ZOOM = 24.0D;
 
     private final Screen parent;
     private String selectedNationKey = "";
@@ -499,6 +505,7 @@ public final class RegionalMapScreen extends Screen {
             JsonArray cityArray = root.getAsJsonArray("cities");
             for (JsonElement element : cityArray) {
                 JsonObject city = element.getAsJsonObject();
+                if (city.get("population").getAsInt() < 15_000) continue;
                 cities.add(new City(
                         city.get("id").getAsInt(), city.get("name").getAsString(),
                         city.get("x").getAsInt(), city.get("y").getAsInt(),
@@ -539,7 +546,8 @@ public final class RegionalMapScreen extends Screen {
         regionColors = new int[mapData.regions().size()];
         for (int i = 0; i < mapData.regions().size(); i++) {
             List<Result> results = resultsFor("region:" + mapData.regions().get(i).id());
-            regionColors[i] = results.isEmpty() ? 0xFF536A78 : candidateColor(results.get(0).candidate());
+            regionColors[i] = !liveElection ? 0xFF777F85
+                    : results.isEmpty() ? 0xFF536A78 : candidateColor(results.get(0).candidate());
         }
         NativeImage output = new NativeImage(mapData.width(), mapData.height(), true);
         for (int y = 0; y < mapData.height(); y++) {
@@ -662,6 +670,13 @@ public final class RegionalMapScreen extends Screen {
             return;
         }
 
+        if (selectedElectionKind == ElectionKind.PARLIAMENT) {
+            g.drawCenteredString(font, "Карта регионов не используется для парламентских выборов", x + w / 2, y + h / 2 - 5, 0xFFB9C8D0);
+            g.drawCenteredString(font, "Переключитесь на исполнительные выборы для просмотра карты", x + w / 2, y + h / 2 + 12, 0xFF718894);
+            g.disableScissor();
+            return;
+        }
+
         MapTransform transform = mapTransform(x, y, w, h);
         // Use the scaled blit overload: destination dimensions are separate from
         // the complete source rectangle. Passing transform.width/height as the
@@ -685,9 +700,10 @@ public final class RegionalMapScreen extends Screen {
             List<Result> cityScores = cityResults(city);
             Candidate leader = cityScores.isEmpty() ? null : cityScores.get(0).candidate();
             int markerColor = leader == null ? 0xFFE5EDF2 : candidateColor(leader);
-            if (leader != null) drawMapCandidateHead(g, leader, cityX, cityY, markerColor,
+            if (liveElection && leader != null) drawMapCandidateHead(g, leader, cityX, cityY, markerColor,
                     city.mapRole().startsWith("REGIONAL_CENTER") ? 17 : 14);
-            else g.fill(cityX - 3, cityY - 3, cityX + 4, cityY + 4, markerColor);
+            else g.fill(cityX - 3, cityY - 3, cityX + 4, cityY + 4,
+                    liveElection ? markerColor : 0xFFB7C0C6);
             g.fill(cityX - 2, cityY - 2, cityX + 3, cityY + 3, 0xFFFFFFFF);
             g.fill(cityX - 1, cityY - 1, cityX + 2, cityY + 2, markerColor);
 
@@ -997,14 +1013,14 @@ public final class RegionalMapScreen extends Screen {
 
     /** One canonical colour source for the standings, map regions and city markers. */
     private int candidateColor(Candidate candidate) {
-        String cacheKey = selectedElectionKind.name() + ":" + candidate.id() + ":" + candidate.party() + ":" + candidate.colorIndex();
-        return candidateColorCache.computeIfAbsent(cacheKey, key -> {
-            if (selectedElectionKind == ElectionKind.PARLIAMENT && candidate.colorIndex() >= 0) {
-                return PARLIAMENT_COLORS[Math.floorMod(candidate.colorIndex(), PARLIAMENT_COLORS.length)];
-            }
-            int hash = candidate.id().hashCode();
+        String partyKey = candidate.party() == null || candidate.party().isBlank()
+                ? candidate.id() : candidate.party().trim().toLowerCase(Locale.ROOT);
+        // Party identity, not election type or candidate identity, owns the hue.
+        // This keeps a party's colour stable in executive and parliamentary views.
+        return candidateColorCache.computeIfAbsent(partyKey, key -> {
+            int hash = key.hashCode();
             float hue = Math.floorMod(hash, 360) / 360.0F;
-            return 0xFF000000 | (java.awt.Color.HSBtoRGB(hue, 0.68F, 0.94F) & 0x00FFFFFF);
+            return 0xFF000000 | (java.awt.Color.HSBtoRGB(hue, 0.72F, 0.92F) & 0x00FFFFFF);
         });
     }
 
@@ -1191,7 +1207,7 @@ public final class RegionalMapScreen extends Screen {
             double anchorX = cursorOverImageX ? (mouseX - before.x()) / (double) before.width() : 0.5D;
             double anchorY = cursorOverImageY ? (mouseY - before.y()) / (double) before.height() : 0.5D;
 
-            double nextZoom = Mth.clamp(zoom * (delta > 0 ? 1.15D : 1.0D / 1.15D), MIN_ZOOM, MAX_ZOOM);
+            double nextZoom = Mth.clamp(zoom * (delta > 0 ? 1.20D : 1.0D / 1.20D), MIN_ZOOM, MAX_ZOOM);
             if (Math.abs(nextZoom - zoom) > 0.0001D) {
                 zoom = nextZoom;
                 double fit = Math.min(viewport.width() / (double) mapData.width(),

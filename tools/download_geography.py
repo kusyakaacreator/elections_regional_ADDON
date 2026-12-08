@@ -39,13 +39,20 @@ COUNTRIES = [
     ("POL", "Польша"), ("CZE", "Чехия"), ("SVK", "Словакия"),
     ("ROU", "Румыния"), ("HUN", "Венгрия"), ("BGR", "Болгария"),
     ("GRC", "Греция"), ("SRB", "Сербия"),
+    ("ALB", "Албания"), ("SVN", "Словения"), ("HRV", "Хорватия"),
+    ("EST", "Эстония"), ("LTU", "Литва"), ("MDA", "Молдова"),
+    ("ISR", "Израиль"), ("CYP", "Кипр"), ("GEO", "Грузия"),
+    ("ARM", "Армения"), ("KAZ", "Казахстан"), ("AUS", "Австралия"),
 ]
 # GeoNames uses ISO-3166 alpha-2 country codes in cities1000.txt/admin2Codes.txt.
 COUNTRY_ISO2 = {
     "UKR": "UA", "BLR": "BY", "RUS": "RU", "TUR": "TR", "FRA": "FR",
     "USA": "US", "DEU": "DE", "ITA": "IT", "ESP": "ES", "POL": "PL",
     "CZE": "CZ", "SVK": "SK", "ROU": "RO", "HUN": "HU", "BGR": "BG",
-    "GRC": "GR", "SRB": "RS",
+    "GRC": "GR", "SRB": "RS", "ALB": "AL", "SVN": "SI",
+    "HRV": "HR", "EST": "EE", "LTU": "LT", "MDA": "MD",
+    "ISR": "IL", "CYP": "CY", "GEO": "GE", "ARM": "AM",
+    "KAZ": "KZ", "AUS": "AU",
 }
 
 # A few familiar Cyrillic labels for the Ukrainian map; all other labels retain
@@ -359,7 +366,7 @@ def main() -> None:
         "Per-country source name, source year, licence and source URL are embedded in each geography JSON file.",
         "geoBoundaries API: https://www.geoboundaries.org/api",
         "",
-        "City locations and population estimates are derived from GeoNames cities1000.zip (populated places with population >= 1,000).",
+        "City locations and population estimates are derived from GeoNames cities1000.zip (populated places with population >= 15,000).",
         "GeoNames data is licensed under CC-BY 4.0: https://www.geonames.org/",
         "",
     ]
@@ -438,7 +445,7 @@ def main() -> None:
         country_iso2 = COUNTRY_ISO2[iso]
         for cc, name, lat, lon, population, geoname_id, admin1_code, admin2_code, feature_code in all_city_rows:
             lon = unwrap_longitude(lon, longitude_start)
-            if cc != country_iso2 or population < 1000:
+            if cc != country_iso2 or population < 15_000:
                 continue
             if lon < bounds[0] - 0.25 or lon > bounds[2] + 0.25 or lat < bounds[1] - 0.25 or lat > bounds[3] + 0.25:
                 continue
