@@ -162,7 +162,7 @@ public final class RegionalAddonEvents {
     }
 
     private static MenuLayout menuLayout(Screen screen) {
-        // These values intentionally mirror ElectionsMenuScreen 0.7.2:
+        // These values intentionally mirror ElectionsMenuScreen 0.7.3:
         // panelWidth=min(900, screen.width-24), autonomyWidth=min(360,panelWidth-40),
         // autonomyY=panelTop+panelHeight-62, height=22.
         int panelWidth = Math.min(900, screen.width - 24);
