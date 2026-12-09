@@ -23,5 +23,5 @@ if "%MISSING_MAPS%"=="1" (
 call gradlew.bat build --no-daemon
 if errorlevel 1 exit /b 1
 echo.
-echo Build complete: build\libs\regional_elections-0.4.0.jar
+echo Build complete: build\libs\regional_elections-0.4.2.jar
 endlocal

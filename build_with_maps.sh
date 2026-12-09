@@ -18,4 +18,4 @@ else
 fi
 chmod +x ./gradlew
 ./gradlew build --no-daemon
-printf '\nBuild complete: build/libs/regional_elections-0.4.0.jar\n'
+printf '\nBuild complete: build/libs/regional_elections-0.4.2.jar\n'
