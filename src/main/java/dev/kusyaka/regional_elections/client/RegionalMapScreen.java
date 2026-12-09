@@ -103,6 +103,7 @@ public final class RegionalMapScreen extends Screen {
     private int nationCheckTicks;
     private String historyRequestedNation = "";
     private final Map<String, List<Result>> resultCache = new HashMap<>();
+    private final Map<Integer, RegionOutcome> regionOutcomeCache = new HashMap<>();
     private final Map<String, ResourceLocation> portraitTextureCache = new HashMap<>();
     private final Map<String, Integer> candidateColorCache = new HashMap<>();
     private final Map<String, Integer> fallbackPartyColorIndexes = new HashMap<>();
@@ -206,7 +207,7 @@ public final class RegionalMapScreen extends Screen {
             String partyId = item.getString("party");
             saved.add(new Candidate(item.getString("candidateId"), item.getString("name"),
                     resolvePartyLabel(partyId), item.getString("portrait"), item.getBoolean("female"),
-                    item.getDouble("support"), 0, partyColorIndex(readCurrentDirectory(), partyId)));
+                    item.getDouble("support"), 0, partyColorIndex(readCurrentDirectory(), partyId), partyId));
         }
         return List.copyOf(saved);
     }
@@ -269,9 +270,11 @@ public final class RegionalMapScreen extends Screen {
         for (int i = 0; i < results.size(); i++) {
             CompoundTag item = results.getCompound(i);
             String partyId = item.getString("id");
+            int colorIndex = item.contains("parliamentColor")
+                    ? item.getInt("parliamentColor") : partyColorIndex(readCurrentDirectory(), partyId);
             saved.add(new Candidate(partyId, item.getString("leader"), resolvePartyLabel(partyId),
                     item.getString("portrait"), item.getBoolean("leaderFemale"), item.getDouble("support"),
-                    item.getInt("seats"), item.getInt("parliamentColor")));
+                    item.getInt("seats"), colorIndex, partyId));
         }
         return List.copyOf(saved);
     }
@@ -287,7 +290,7 @@ public final class RegionalMapScreen extends Screen {
                     found.add(new Candidate(readString(type, candidate, "id"),
                             readString(type, candidate, "name"), resolvePartyLabel(partyId),
                             readString(type, candidate, "portrait"), readBoolean(type, candidate, "female"),
-                            readDouble(type, candidate, "support"), 0, partyColorIndex(readCurrentDirectory(), partyId)));
+                            readDouble(type, candidate, "support"), 0, partyColorIndex(readCurrentDirectory(), partyId), partyId));
                 } catch (ReflectiveOperationException ignored) { }
             }
         }
@@ -305,7 +308,7 @@ public final class RegionalMapScreen extends Screen {
                     found.add(new Candidate(partyId, readString(type, party, "leader"), resolvePartyLabel(partyId),
                             readString(type, party, "portrait"), readBoolean(type, party, "female"),
                             readDouble(type, party, "support"), readInt(type, party, "seats"),
-                            readInt(type, party, "colorIndex")));
+                            readInt(type, party, "colorIndex"), partyId));
                 } catch (ReflectiveOperationException ignored) { }
             }
         }
@@ -321,7 +324,7 @@ public final class RegionalMapScreen extends Screen {
                 String platform = item.getString("platformKey");
                 found.add(new Candidate(platform, item.getString("name"), platform,
                         item.getString("portrait"), item.getBoolean("female"), item.getInt("support"),
-                        0, partyColorIndex(directory, platform)));
+                        0, partyColorIndex(directory, platform), platform));
             }
         } else {
             Object value = staticField(events, "autonomyCandidates");
@@ -332,7 +335,7 @@ public final class RegionalMapScreen extends Screen {
                         String platform = readString(type, candidate, "platformKey");
                         found.add(new Candidate(platform, readString(type, candidate, "name"), platform,
                                 readString(type, candidate, "portrait"), readBoolean(type, candidate, "female"),
-                                readInt(type, candidate, "support"), 0, partyColorIndex(directory, platform)));
+                                readInt(type, candidate, "support"), 0, partyColorIndex(directory, platform), platform));
                     } catch (ReflectiveOperationException ignored) { }
                 }
             }
@@ -355,8 +358,8 @@ public final class RegionalMapScreen extends Screen {
         int government = Mth.clamp(specialSnapshot.getInt("governmentShare"), 0, 100);
         int independence = Mth.clamp(specialSnapshot.getInt("independenceShare"), 0, 100);
         List<Candidate> options = List.of(
-                new Candidate("referendum-unity", "Сохранить единство", "За сохранение статуса-кво", "", false, government, 0, 0),
-                new Candidate("referendum-independence", "Независимость", "За независимость", "", false, independence, 0, 1)
+                new Candidate("referendum-unity", "Сохранить единство", "За сохранение статуса-кво", "", false, government, 0, 0, "referendum-unity"),
+                new Candidate("referendum-independence", "Независимость", "За независимость", "", false, independence, 0, 1, "referendum-independence")
         );
         boolean active = specialSnapshot.getBoolean("active");
         String date = specialSnapshot.getString("currentDate");
@@ -429,6 +432,7 @@ public final class RegionalMapScreen extends Screen {
         resultStatus = !selected.available() ? "РЕЗУЛЬТАТОВ ПОКА НЕТ"
                 : selected.live() ? "ИДЁТ ГОЛОСОВАНИЕ" : "ИТОГИ " + selected.date();
         resultCache.clear();
+        regionOutcomeCache.clear();
         if (mapData != null && regionIdMask != null) {
             String signature = buildLeaderSignature();
             if (!signature.equals(lastLeaderSignature) || forceRebuild) {
@@ -630,7 +634,9 @@ public final class RegionalMapScreen extends Screen {
             for (JsonElement element : cityArray) {
                 JsonObject city = element.getAsJsonObject();
                 String mapRole = stringOr(city, "mapRole", "TOWN");
-                if (city.get("population").getAsInt() < 15_000 && !mapRole.equals("REGIONAL_CENTER_APPROX")) continue;
+                if (city.get("population").getAsInt() < 15_000
+                        && !mapRole.equals("REGIONAL_CENTER_APPROX")
+                        && !mapRole.equals("SMALL_COUNTRY_TOWN")) continue;
                 cities.add(new City(
                         city.get("id").getAsInt(), city.get("name").getAsString(),
                         city.get("x").getAsInt(), city.get("y").getAsInt(),
@@ -705,50 +711,12 @@ public final class RegionalMapScreen extends Screen {
         }
         for (int i = 0; i < mapData.regions().size(); i++) {
             Region region = mapData.regions().get(i);
-            List<Result> regional = resultsFor("region:" + region.id());
-            List<City> cities = citiesForRegion(region);
-            Map<String, Integer> votes = new HashMap<>();
-            Map<String, Integer> sumX = new HashMap<>();
-            Map<String, Candidate> candidatesByKey = new HashMap<>();
-            for (City city : cities) {
-                List<Result> cityResults = cityResults(city);
-                if (cityResults.isEmpty()) continue;
-                Candidate winner = cityResults.get(0).candidate();
-                String key = winner.party() == null || winner.party().isBlank() ? winner.id() : winner.party();
-                votes.merge(key, 1, Integer::sum);
-                sumX.merge(key, city.x(), Integer::sum);
-                candidatesByKey.put(key, winner);
-            }
-            Result first = regional.isEmpty() ? null : regional.get(0);
-            Result second = regional.size() < 2 ? null : regional.get(1);
-            Candidate primary = first == null ? null : first.candidate();
-            Candidate secondary = null;
-            int splitX = mapData.width() / 2;
-            boolean split = false;
-
-            if (!votes.isEmpty()) {
-                List<Map.Entry<String, Integer>> rankedCities = votes.entrySet().stream()
-                        .sorted(Map.Entry.<String, Integer>comparingByValue().reversed()).toList();
-                Map.Entry<String, Integer> cityLeader = rankedCities.get(0);
-                if (cities.size() >= 3 && cityLeader.getValue() >= Math.ceil(cities.size() * 0.70D)) {
-                    primary = candidatesByKey.get(cityLeader.getKey());
-                } else if (second != null && (first.share() - second.share()) <= 0.012D
-                        && rankedCities.size() >= 2) {
-                    String keyA = rankedCities.get(0).getKey();
-                    String keyB = rankedCities.get(1).getKey();
-                    Candidate a = candidatesByKey.get(keyA);
-                    Candidate b = candidatesByKey.get(keyB);
-                    if (a != null && b != null && !keyA.equals(keyB)) {
-                        primary = a;
-                        secondary = b;
-                        int avgA = sumX.getOrDefault(keyA, mapData.width() / 3) / Math.max(1, votes.get(keyA));
-                        int avgB = sumX.getOrDefault(keyB, (mapData.width() * 2) / 3) / Math.max(1, votes.get(keyB));
-                        splitX = Mth.clamp((avgA + avgB) / 2, 1, mapData.width() - 1);
-                        split = true;
-                    }
-                }
-            }
-            if (primary == null && !regional.isEmpty()) primary = regional.get(0).candidate();
+            RegionOutcome outcome = regionOutcome(region);
+            List<Result> regional = outcome.results();
+            Candidate primary = outcome.primary();
+            Candidate secondary = outcome.secondary();
+            int splitX = outcome.splitX();
+            boolean split = outcome.split();
             int primaryColor = primary == null ? 0xFF777F85 : candidateColor(primary);
             int secondaryColor = secondary == null ? primaryColor : candidateColor(secondary);
             boolean specialDim = hasSpecialMatch && !specialMatches[i];
@@ -769,7 +737,10 @@ public final class RegionalMapScreen extends Screen {
                 RegionPaint paint = paints[regionId - 1];
                 int terrain = terrainColor(paint.theme(), x, y);
                 int overlay = paint.split() && x > paint.splitX() ? paint.secondary() : paint.primary();
-                int overlayAlpha = paint.dimmed() ? 42 : liveElection ? 126 : 84;
+                // Keep the party colour dominant so regional fills remain recognisable
+            // as the same red/yellow/etc. used on the city markers. A faint terrain
+            // texture remains visible below it.
+            int overlayAlpha = paint.dimmed() ? 36 : liveElection ? 228 : 208;
                 int blended = blendArgb(terrain, overlay, overlayAlpha);
                 output.setPixelRGBA(x, y, toAbgr(blended));
             }
@@ -850,6 +821,7 @@ public final class RegionalMapScreen extends Screen {
             regionIdMask = null;
         }
         resultCache.clear();
+        regionOutcomeCache.clear();
         lastLeaderSignature = "";
         mapData = null;
         regionColors = null;
@@ -962,7 +934,7 @@ public final class RegionalMapScreen extends Screen {
         for (City city : mapData.cities()) {
             if (!specialMode.isBlank() && selectedRegionId >= 0 && city.regionId() - 1 != selectedRegionId) continue;
             // Auxiliary settlements appear only after zoom-in; administrative seats stay visible.
-            if ("TOWN".equals(city.mapRole()) && zoom < 1.35D) continue;
+            if (("TOWN".equals(city.mapRole()) || "SMALL_COUNTRY_TOWN".equals(city.mapRole())) && zoom < 1.35D) continue;
             int cityX = cityScreenX(city, transform);
             int cityY = cityScreenY(city, transform);
             if (cityX < x - 20 || cityX > x + w + 20 || cityY < y - 30 || cityY > y + h + 8) continue;
@@ -994,6 +966,10 @@ public final class RegionalMapScreen extends Screen {
             Region region = mapData.regions().get(selectedRegionId);
             g.drawString(font, region.name(), x + 9, y + 8, 0xFFE5EDF2, true);
         }
+        String turnoutText = "ЯВКА • МОДЕЛЬ " + String.format(Locale.ROOT, "%.1f%%", estimatedTurnout("nation") * 100.0D);
+        int turnoutW = font.width(turnoutText) + 12;
+        g.fill(x + w - turnoutW - 8, y + 5, x + w - 8, y + 21, 0xD9101B26);
+        g.drawString(font, turnoutText, x + w - turnoutW - 2, y + 9, 0xFFFFD58A, false);
         g.disableScissor();
         g.drawString(font, font.plainSubstrByWidth("Источник: " + mapData.source() + " " + mapData.year(), w - 16),
                 x + 8, y + h - 27, 0xFF718894, false);
@@ -1070,7 +1046,7 @@ public final class RegionalMapScreen extends Screen {
         g.drawString(font, font.plainSubstrByWidth(region.name(), w - 18), x + 9, y + 28, 0xFFFFFFFF, false);
         g.drawString(font, liveElection ? "ТЕКУЩИЕ ЛИДЕРЫ В РЕГИОНЕ" : "ИТОГИ В РЕГИОНЕ", x + 9, y + 47,
                 0xFF9FB5C0, false);
-        List<Result> regionResults = resultsFor("region:" + region.id());
+        List<Result> regionResults = regionOutcome(region).results();
         int resultY = y + 58;
         int shownResults = Math.min(3, regionResults.size());
         for (int i = 0; i < shownResults; i++) {
@@ -1090,9 +1066,14 @@ public final class RegionalMapScreen extends Screen {
                     candidateColor(result.candidate()));
         }
         if (regionResults.isEmpty()) {
-            g.drawString(font, liveElection ? "Нет данных по кандидатам." : "Нет сохранённых результатов.",
+            String noRegionData = citiesForRegion(region).isEmpty()
+                    ? "Нет городских точек — регион нейтральный."
+                    : (liveElection ? "Нет данных по кандидатам." : "Нет сохранённых результатов.");
+            g.drawString(font, font.plainSubstrByWidth(noRegionData, w - 18),
                     x + 9, resultY + 7, 0xFFB4C5CE, false);
         }
+        String regionTurnout = "Явка (модель): " + String.format(Locale.ROOT, "%.1f%%", estimatedTurnout("region:" + region.id()) * 100.0D);
+        g.drawString(font, font.plainSubstrByWidth(regionTurnout, w - 18), x + 9, y + 151, 0xFF8EA4B0, false);
 
         int citiesHeaderY = y + 165;
         g.drawString(font, "ГОРОДА ЭТОГО РЕГИОНА", x + 9, citiesHeaderY, 0xFF9FB5C0, false);
@@ -1109,8 +1090,10 @@ public final class RegionalMapScreen extends Screen {
                     : candidateColor(cityResults.get(0).candidate());
             g.fill(x + 9, row + 4, x + 14, row + 9, winnerColor);
             g.drawString(font, font.plainSubstrByWidth(city.name(), w - 65), x + 20, row + 2, 0xFFE4EDF1, false);
-            String population = compactPopulation(city.population());
-            g.drawString(font, population, x + w - font.width(population) - 10, row + 2, 0xFF9FB5C0, false);
+            String turnout = "REGIONAL_CENTER_APPROX".equals(city.mapRole()) ? "ЦЕНТР" :
+                    String.format(Locale.ROOT, "ЯВКА ~%.0f%%", estimatedTurnout("city:" + city.id()) * 100.0D);
+            g.drawString(font, turnout, x + w - font.width(turnout) - 10, row + 2,
+                    0xFFFFD58A, false);
         }
         if (cities.isEmpty()) g.drawString(font, "Нет точек городов", x + 9, rowY, 0xFF718894, false);
         String regionalFootnote = "Региональные доли рассчитаны модельно";
@@ -1148,9 +1131,20 @@ public final class RegionalMapScreen extends Screen {
         if (results.size() > shown) {
             g.drawString(font, "И ещё кандидатов: " + (results.size() - shown), x, rowY + shown * 48 + 3, 0xFF718894, false);
         }
-        String footnote = liveElection ? "Текущий национальный рейтинг кампании"
-                : "Национальные итоги сохранены Elections Mod";
+        String footnote = "Явка (модельная оценка): " + String.format(Locale.ROOT, "%.1f%%", estimatedTurnout("nation") * 100.0D);
         g.drawString(font, font.plainSubstrByWidth(footnote, w), x, y + h - 12, 0xFF718894, false);
+    }
+
+    /** Estimated turnout is displayed as a model value because Elections Mod 0.7.2
+     * does not expose official municipality-level turnout totals to the addon. */
+    private double estimatedTurnout(String geographyKey) {
+        String iso = mapData == null ? selectedNationKey : mapData.iso();
+        int hash = Objects.hash(snapshotSeed, iso, geographyKey, "regional-turnout");
+        double normalized = Math.floorMod(hash, 10001) / 10000.0D;
+        double nationalBase = 0.57D + normalized * 0.16D;
+        int localHash = Objects.hash(snapshotSeed, iso, geographyKey, "local-turnout");
+        double localVariation = (Math.floorMod(localHash, 1001) / 1000.0D - 0.5D) * 0.12D;
+        return Mth.clamp(nationalBase + localVariation, 0.44D, 0.89D);
     }
 
     private List<City> citiesForRegion(Region region) {
@@ -1183,7 +1177,12 @@ public final class RegionalMapScreen extends Screen {
         }
         g.drawString(font, city.population() > 0 ? "Население: " + compactPopulation(city.population())
                 : "Тип точки: условный центр региона", x, metaY, 0xFF9FB5C0, false);
-        metaY += 19;
+        metaY += 13;
+        String cityTurnout = "REGIONAL_CENTER_APPROX".equals(city.mapRole())
+                ? "Явка: нет городской точки (условный центр)"
+                : "Явка (модель): " + String.format(Locale.ROOT, "%.1f%%", estimatedTurnout("city:" + city.id()) * 100.0D);
+        g.drawString(font, font.plainSubstrByWidth(cityTurnout, w), x, metaY, 0xFFFFD58A, false);
+        metaY += 14;
         g.fill(x, metaY, x + w, metaY + 1, 0xFF3B5969);
         String resultHeading = liveElection
                 ? (secondRoundView ? "ТЕКУЩИЙ РЕЙТИНГ • II ТУР" : "ТЕКУЩИЙ РЕЙТИНГ КАМПАНИИ")
@@ -1192,8 +1191,10 @@ public final class RegionalMapScreen extends Screen {
 
         List<Result> results = cityResults(city);
         if (results.isEmpty()) {
-            g.drawString(font, liveElection ? "Нет данных по кандидатам." : "Сохранённые итоги отсутствуют.",
-                    x, metaY + 29, 0xFFB4C5CE, false);
+            String emptyText = "REGIONAL_CENTER_APPROX".equals(city.mapRole())
+                    ? "Это условный центр, не городская точка голосования."
+                    : (liveElection ? "Нет данных по кандидатам." : "Сохранённые итоги отсутствуют.");
+            g.drawString(font, font.plainSubstrByWidth(emptyText, w), x, metaY + 29, 0xFFB4C5CE, false);
             return;
         }
         int rowY = metaY + 29;
@@ -1217,7 +1218,8 @@ public final class RegionalMapScreen extends Screen {
     }
 
     private List<Result> cityResults(City city) {
-        return resultsFor("city:" + city.id());
+        if ("REGIONAL_CENTER_APPROX".equals(city.mapRole())) return List.of();
+        return resultsFor((secondRoundView ? "runoff:" : "first-round:") + "city:" + city.id());
     }
 
     private List<Result> resultsFor(String key) {
@@ -1247,9 +1249,12 @@ public final class RegionalMapScreen extends Screen {
         if (mapData == null || candidates.isEmpty()) return "";
         StringBuilder signature = new StringBuilder();
         for (Region region : mapData.regions()) {
-            List<Result> results = resultsFor("region:" + region.id());
-            signature.append('R').append(region.id()).append(':')
-                    .append(results.isEmpty() ? "-" : results.get(0).candidate().id() + "@" + Integer.toHexString(candidateColor(results.get(0).candidate()))).append(';');
+            List<Result> results = regionOutcome(region).results();
+            signature.append('R').append(region.id()).append(':');
+            for (Result result : results) signature.append(result.candidate().id()).append('@')
+                    .append(Math.round(result.share() * 1000.0D)).append('@')
+                    .append(Integer.toHexString(candidateColor(result.candidate()))).append(',');
+            signature.append(';');
         }
         for (City city : mapData.cities()) {
             List<Result> results = cityResults(city);
@@ -1257,6 +1262,102 @@ public final class RegionalMapScreen extends Screen {
                     .append(results.isEmpty() ? "-" : results.get(0).candidate().id() + "@" + Integer.toHexString(candidateColor(results.get(0).candidate()))).append(';');
         }
         return signature.toString();
+    }
+
+    /**
+     * The region winner is calculated from the actual city leaders shown on the map.
+     * This prevents a synthetic regional swing from painting a region for a candidate
+     * who did not lead in any of its cities. When the city count is tied and average
+     * city shares are almost equal, the region is shown as a two-colour contest.
+     */
+    private RegionOutcome regionOutcome(Region region) {
+        return regionOutcomeCache.computeIfAbsent(region.id(), ignored -> calculateRegionOutcome(region));
+    }
+
+    private RegionOutcome calculateRegionOutcome(Region region) {
+        Map<String, Integer> cityWins = new HashMap<>();
+        Map<String, Double> shareTotals = new HashMap<>();
+        Map<String, Integer> xTotals = new HashMap<>();
+        Map<String, Candidate> candidateById = new HashMap<>();
+        int countedCities = 0;
+        // Approximate geometric anchors keep an empty region selectable, but are
+        // not real settlements and must not create an artificial election winner.
+        List<City> cities = citiesForRegion(region).stream()
+                .filter(city -> !"REGIONAL_CENTER_APPROX".equals(city.mapRole())).toList();
+        for (City city : cities) {
+            List<Result> scores = cityResults(city);
+            if (scores.isEmpty()) continue;
+            countedCities++;
+            Candidate winner = scores.get(0).candidate();
+            String winnerId = winner.id();
+            cityWins.merge(winnerId, 1, Integer::sum);
+            xTotals.merge(winnerId, city.x(), Integer::sum);
+            candidateById.put(winnerId, winner);
+            for (Result score : scores) {
+                String id = score.candidate().id();
+                candidateById.put(id, score.candidate());
+                shareTotals.merge(id, score.share(), Double::sum);
+            }
+        }
+        if (countedCities == 0 || cityWins.isEmpty()) {
+            // A region without mapped/recorded city results must stay neutral.
+            // Falling back to a synthetic regional score incorrectly awards places
+            // where the player has no city lead (for example, an empty Kaliningrad region).
+            return new RegionOutcome(List.of(), null, null, false,
+                    mapData == null ? 0 : mapData.width() / 2);
+        }
+
+        final int totalCities = countedCities;
+        List<String> ranked = new ArrayList<>(cityWins.keySet());
+        ranked.sort((a, b) -> {
+            int byWins = Integer.compare(cityWins.getOrDefault(b, 0), cityWins.getOrDefault(a, 0));
+            if (byWins != 0) return byWins;
+            double shareA = shareTotals.getOrDefault(a, 0.0D) / totalCities;
+            double shareB = shareTotals.getOrDefault(b, 0.0D) / totalCities;
+            int byShare = Double.compare(shareB, shareA);
+            return byShare != 0 ? byShare : a.compareTo(b);
+        });
+        String firstId = ranked.get(0);
+        String secondId = ranked.size() > 1 ? ranked.get(1) : null;
+        Candidate first = candidateById.get(firstId);
+        Candidate second = secondId == null ? null : candidateById.get(secondId);
+        int firstWins = cityWins.getOrDefault(firstId, 0);
+        int secondWins = secondId == null ? 0 : cityWins.getOrDefault(secondId, 0);
+        double firstAverage = shareTotals.getOrDefault(firstId, 0.0D) / countedCities;
+        double secondAverage = secondId == null ? 0.0D : shareTotals.getOrDefault(secondId, 0.0D) / countedCities;
+        double averageGap = Math.abs(firstAverage - secondAverage);
+        boolean nearTie = second != null && averageGap <= 0.015D;
+        boolean split = nearTie && (firstWins == secondWins || firstWins - secondWins == 1);
+
+        List<Result> regionalResults = new ArrayList<>();
+        if (split) {
+            // Percentages here are the average of the modelled city-level vote shares.
+            double total = shareTotals.values().stream().mapToDouble(Double::doubleValue).sum();
+            for (String id : ranked) {
+                Candidate candidate = candidateById.get(id);
+                if (candidate == null) continue;
+                double share = total > 0.0D ? shareTotals.getOrDefault(id, 0.0D) / total : 0.0D;
+                regionalResults.add(new Result(candidate, share));
+            }
+            // Keep the result order anchored to city-win counts (`ranked`), not
+            // only to aggregate share: the map's primary colour must remain the
+            // candidate who actually leads in the greater number of city points.
+        } else {
+            // The panel reports the share of mapped towns led by each candidate.
+            for (String id : ranked) {
+                Candidate candidate = candidateById.get(id);
+                if (candidate == null) continue;
+                regionalResults.add(new Result(candidate, cityWins.getOrDefault(id, 0) / (double) countedCities));
+            }
+        }
+
+        int splitX = mapData == null ? 0 : mapData.width() / 2;
+        if (split && second != null) {
+            int firstX = xTotals.getOrDefault(first.id(), mapData.width() / 3) / Math.max(1, cityWins.getOrDefault(first.id(), 1));
+            int secondX = xTotals.getOrDefault(second.id(), (mapData.width() * 2) / 3) / Math.max(1, cityWins.getOrDefault(second.id(), 1));
+            splitX = Mth.clamp((firstX + secondX) / 2, 1, mapData.width() - 1);
+        }
+        return new RegionOutcome(List.copyOf(regionalResults), first, split ? second : null, split, splitX);
     }
 
     private double safeSupport(Candidate candidate) {
@@ -1269,9 +1370,8 @@ public final class RegionalMapScreen extends Screen {
     }
 
     private double localSwing(String key, Candidate candidate) {
-        // Preserve local political preferences between rounds. A large national
-        // lead sharply reduces local swings, so a 60/39 landslide is not painted
-        // as a complete winner-takes-all map while close contests can stay split.
+        // A large national lead sharply reduces local swings, so a 60/39 landslide
+        // is not overturned by arbitrary town noise while close contests can stay split.
         List<Candidate> pool = activeCandidatePool();
         double total = pool.stream().mapToDouble(this::safeSupport).sum();
         double gap = 0.0D;
@@ -1279,9 +1379,13 @@ public final class RegionalMapScreen extends Screen {
             List<Candidate> ordered = pool.stream().sorted(Comparator.comparingDouble(this::safeSupport).reversed()).toList();
             gap = Math.abs(safeSupport(ordered.get(0)) - safeSupport(ordered.get(1))) / total;
         }
-        double amplitude = secondRoundView ? Mth.clamp(0.12D - gap * 0.48D, 0.012D, 0.12D) : 0.055D;
-        String stableSeed = snapshotSeed.replace(":second", ":first").replace(":II", ":I");
-        int seed = Objects.hash(stableSeed, mapData == null ? "" : mapData.iso(), key, candidate.id());
+        // Each round receives its own geographic seed. The second round therefore
+        // starts a fresh local count instead of inheriting first-round winners.
+        // Keep meaningful local variation when the national race is close, while a
+        // genuine landslide (roughly 60/39) remains almost entirely one colour.
+        double amplitude = secondRoundView ? Mth.clamp(0.085D - gap * 0.25D, 0.025D, 0.085D) : 0.055D;
+        int seed = Objects.hash(snapshotSeed, secondRoundView ? "runoff" : "first-round",
+                mapData == null ? "" : mapData.iso(), key, candidate.id());
         double normalized = Math.floorMod(seed, 2001) / 1000.0D - 1.0D;
         return normalized * amplitude;
     }
@@ -1292,10 +1396,10 @@ public final class RegionalMapScreen extends Screen {
     }
 
     /** One canonical colour source for the map, markers and standings. Prefer
-     * the exact 0.7.1 party palette index stored in partyDirectory. */
+     * the exact 0.7.2 party palette index stored in partyDirectory. */
     private int candidateColor(Candidate candidate) {
-        String partyKey = candidate.party() == null || candidate.party().isBlank()
-                ? candidate.id() : candidate.party().trim().toLowerCase(Locale.ROOT);
+        String partyKey = candidate.colorKey() == null || candidate.colorKey().isBlank()
+                ? candidate.id() : candidate.colorKey().trim().toLowerCase(Locale.ROOT);
         return candidateColorCache.computeIfAbsent(partyKey, key -> {
             int index = candidate.colorIndex();
             if (index < 0) index = fallbackColorIndex(key);
@@ -1311,17 +1415,9 @@ public final class RegionalMapScreen extends Screen {
     private int fallbackColorIndex(String partyKey) {
         Integer existing = fallbackPartyColorIndexes.get(partyKey);
         if (existing != null) return existing;
-        boolean[] used = new boolean[24];
-        for (int index : fallbackPartyColorIndexes.values()) used[Math.floorMod(index, used.length)] = true;
-        int start = Math.floorMod(partyKey.hashCode(), used.length);
-        for (int offset = 0; offset < used.length; offset++) {
-            int candidate = (start + offset) % used.length;
-            if (!used[candidate]) {
-                fallbackPartyColorIndexes.put(partyKey, candidate);
-                return candidate;
-            }
-        }
-        return start;
+        int stable = Math.floorMod(partyKey.toLowerCase(Locale.ROOT).hashCode(), 24);
+        fallbackPartyColorIndexes.put(partyKey, stable);
+        return stable;
     }
 
     private static CompoundTag readCurrentDirectory() {
@@ -1339,7 +1435,9 @@ public final class RegionalMapScreen extends Screen {
         ListTag parties = directory.getList("parties", 10);
         for (int i = 0; i < parties.size(); i++) {
             CompoundTag party = parties.getCompound(i);
-            if (partyId.equals(party.getString("id"))) return party.getInt("parliamentColor");
+            if (partyId.trim().equalsIgnoreCase(party.getString("id").trim())) {
+                return party.contains("parliamentColor") ? Math.floorMod(party.getInt("parliamentColor"), 24) : -1;
+            }
         }
         return -1;
     }
@@ -1476,8 +1574,10 @@ public final class RegionalMapScreen extends Screen {
         int panelBottom = Math.max(mapY + 72, height - 27);
         int usableWidth = Math.max(150, width - margin * 2);
         int gap = 8;
-        int rightW = Mth.clamp((int) Math.round(usableWidth * 0.30D), 88, 270);
-        rightW = Math.min(rightW, Math.max(70, usableWidth - 80));
+        int minInfoW = Math.min(136, Math.max(96, usableWidth / 3));
+        int maxInfoW = Math.max(minInfoW, Math.min(280, (int) Math.round(usableWidth * 0.42D)));
+        int rightW = Mth.clamp((int) Math.round(usableWidth * 0.34D), minInfoW, maxInfoW);
+        rightW = Math.min(rightW, Math.max(76, usableWidth - 76));
         int mapW = Math.max(72, usableWidth - rightW - gap);
         return new MapViewport(mapX, mapY, mapW, Math.max(64, panelBottom - mapY));
     }
@@ -1580,11 +1680,12 @@ public final class RegionalMapScreen extends Screen {
     private record City(int id, String name, int x, int y, int regionId, int population, String district,
                         boolean districtCenter, boolean capital, boolean majorCity, String mapRole) {}
     private record Candidate(String id, String name, String party, String portrait, boolean female, double support,
-                             int seats, int colorIndex) {}
+                             int seats, int colorIndex, String colorKey) {}
     private record Result(Candidate candidate, double share) {}
     private record MapData(String country, String iso, int width, int height, List<Region> regions,
                            List<City> cities, String source, String year) {}
     private record RegionPaint(int primary, int secondary, int splitX, boolean split, boolean dimmed, String theme) {}
+    private record RegionOutcome(List<Result> results, Candidate primary, Candidate secondary, boolean split, int splitX) {}
     private record MapTransform(int x, int y, int width, int height) {}
     private record MapViewport(int x, int y, int width, int height) {}
 }

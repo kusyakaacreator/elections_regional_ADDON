@@ -8,7 +8,7 @@ version="${file.jarVersion}"
 displayName="Regional Elections Addon"
 displayTest="IGNORE_SERVER_VERSION"
 authors="kusyaka"
-description='''Interactive regional election maps addon for Elections Mod 0.7.1. Requires generated geographic resources.'''
+description='''Interactive regional election maps addon for Elections Mod 0.7.2. Requires generated geographic resources.'''
 
 [[dependencies.regional_elections]]
 modId="forge"
@@ -27,6 +27,6 @@ side="BOTH"
 [[dependencies.regional_elections]]
 modId="elections_mod"
 mandatory=true
-versionRange="[0.7.1,0.7.2)"
+versionRange="[0.7.2,0.7.3)"
 ordering="AFTER"
 side="CLIENT"

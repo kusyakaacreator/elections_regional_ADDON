@@ -48,6 +48,13 @@ COUNTRIES = [
     ("CAN", "Канада"), ("PNG", "Папуа — Новая Гвинея"),
 ]
 # GeoNames uses ISO-3166 alpha-2 country codes in cities1000.txt/admin2Codes.txt.
+# Compact countries have fewer GeoNames settlements above 15k. We allow the
+# next population tier (7.5k+) there to avoid empty-looking regions; these points
+# are marked explicitly as SMALL_COUNTRY_TOWN in the JSON and do not change the
+# normal 15k threshold for larger states.
+SMALL_COUNTRY_CODES = {"ALB", "SVN", "EST", "LTU", "MDA", "ISR", "CYP", "GEO", "ARM",
+                       "LVA", "BIH", "DNK", "AZE", "MNE"}
+
 COUNTRY_ISO2 = {
     "UKR": "UA", "BLR": "BY", "RUS": "RU", "TUR": "TR", "FRA": "FR",
     "USA": "US", "DEU": "DE", "ITA": "IT", "ESP": "ES", "POL": "PL",
@@ -77,7 +84,7 @@ CITY_LABELS = {
 
 
 def fetch_json(url: str) -> dict[str, Any]:
-    req = urllib.request.Request(url, headers={"User-Agent": "RegionalElectionsAddon/0.3.9 (Minecraft mod data build)"})
+    req = urllib.request.Request(url, headers={"User-Agent": "RegionalElectionsAddon/0.4.0 (Minecraft mod data build)"})
     with urllib.request.urlopen(req, timeout=90) as response:
         return json.loads(response.read().decode("utf-8"))
 
@@ -86,7 +93,7 @@ def download(url: str, destination: Path) -> Path:
     if destination.exists() and destination.stat().st_size > 0:
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "RegionalElectionsAddon/0.3.9"})
+    req = urllib.request.Request(url, headers={"User-Agent": "RegionalElectionsAddon/0.4.0"})
     temp = destination.with_suffix(destination.suffix + ".part")
     with urllib.request.urlopen(req, timeout=180) as response, temp.open("wb") as out:
         while chunk := response.read(1024 * 1024):
@@ -252,12 +259,14 @@ def project(lon: float, lat: float, bounds: tuple[float, float, float, float], s
 
 
 
-def select_map_cities(cities: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep only regional seats and a few representative places per district.
+def select_map_cities(cities: list[dict[str, Any]], country_iso: str) -> list[dict[str, Any]]:
+    """Select a readable set of voting centres for the map.
 
-    The map contains one first-order administrative seat per region, then one
-    district seat (when GeoNames identifies it) and up to two additional towns
-    per ADM2 district. This replaces the previous all-settlements map.
+    US: state capital plus one large secondary city per state to avoid thousands
+    of overlapping county and town labels.
+    Compact countries: regional seat plus up to three nearby voting towns.
+    Other countries: regional seat, district seats and up to two supporting towns
+    per second-order district.
     """
     selected: list[dict[str, Any]] = []
     selected_ids: set[int] = set()
@@ -275,6 +284,52 @@ def select_map_cities(cities: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for city in cities:
         by_region.setdefault(int(city["regionId"]), []).append(city)
 
+    if country_iso == "USA":
+        for region_id, region_cities in by_region.items():
+            ranked = sorted(region_cities, key=lambda c: int(c["population"]), reverse=True)
+            seats = [c for c in region_cities if c["featureCode"] in {"PPLC", "PPLA"}]
+            seat = max(seats, key=lambda c: int(c["population"])) if seats else (ranked[0] if ranked else None)
+            if seat is not None:
+                add(seat, "REGIONAL_CENTER" if seats else "REGIONAL_CENTER_FALLBACK")
+            # One secondary city is enough for a state-level election map.
+            secondary = next((c for c in ranked if int(c["id"]) not in selected_ids), None)
+            if secondary is not None:
+                add(secondary, "TOWN")
+        selected.sort(key=lambda c: (int(c["regionId"]), 0 if c["mapRole"].startswith("REGIONAL_CENTER") else 1,
+                                     -int(c["population"])))
+        return selected
+
+    if country_iso in SMALL_COUNTRY_CODES:
+        for region_id, region_cities in by_region.items():
+            ranked = sorted(region_cities, key=lambda c: int(c["population"]), reverse=True)
+            seats = [c for c in region_cities if c["featureCode"] in {"PPLC", "PPLA"}]
+            seat = max(seats, key=lambda c: int(c["population"])) if seats else (ranked[0] if ranked else None)
+            chosen: list[dict[str, Any]] = []
+            if seat is not None:
+                add(seat, "REGIONAL_CENTER" if seats else "REGIONAL_CENTER_FALLBACK")
+                chosen.append(seat)
+            extras = 0
+            for city in ranked:
+                if int(city["id"]) in selected_ids:
+                    continue
+                far_enough = all(
+                    math.hypot((float(city["lon"]) - float(other["lon"])) *
+                               math.cos(math.radians(float(city["lat"]))),
+                               float(city["lat"]) - float(other["lat"])) >= 0.045
+                    for other in chosen
+                )
+                if not far_enough:
+                    continue
+                role = "TOWN" if int(city["population"]) >= 15_000 else "SMALL_COUNTRY_TOWN"
+                add(city, role)
+                chosen.append(city)
+                extras += 1
+                if extras >= 3:
+                    break
+        selected.sort(key=lambda c: (int(c["regionId"]), 0 if c["mapRole"].startswith("REGIONAL_CENTER") else 1,
+                                     -int(c["population"])))
+        return selected
+
     # One main regional city, ideally the GeoNames first-level administrative seat.
     for region_id, region_cities in by_region.items():
         regional_seats = [c for c in region_cities if c["featureCode"] in {"PPLC", "PPLA"}]
@@ -285,9 +340,6 @@ def select_map_cities(cities: list[dict[str, Any]]) -> list[dict[str, Any]]:
         elif fallback:
             add(fallback[0], "REGIONAL_CENTER_FALLBACK")
 
-    # Within each region, represent each GeoNames ADM2 code with a district seat
-    # and at most two additional towns. Keep a minimum spacing to avoid duplicate
-    # or nearly coincident settlement markers.
     for region_id, region_cities in by_region.items():
         by_district: dict[str, list[dict[str, Any]]] = {}
         for city in region_cities:
@@ -303,8 +355,6 @@ def select_map_cities(cities: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if district_seat is not None:
                 add(district_seat, "DISTRICT_CENTER")
             else:
-                # GeoNames does not mark every district centre consistently.
-                # Use the largest remaining settlement as a clearly identified fallback.
                 fallback_seat = next((c for c in ranked if int(c["id"]) not in selected_ids), None)
                 if fallback_seat is not None:
                     add(fallback_seat, "DISTRICT_CENTER_FALLBACK")
@@ -314,7 +364,6 @@ def select_map_cities(cities: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for city in ranked:
                 if int(city["id"]) in selected_ids:
                     continue
-                # At least about 8–10 km between supporting towns at mid-latitudes.
                 far_enough = all(
                     math.hypot((float(city["lon"]) - float(other["lon"])) *
                                math.cos(math.radians(float(city["lat"]))),
@@ -338,7 +387,7 @@ def select_map_cities(cities: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def add_empty_region_centres(cities: list[dict[str, Any]], features: list[dict[str, Any]],
                               bounds: tuple[float, float, float, float], size: tuple[int, int],
                               country_iso: str) -> list[dict[str, Any]]:
-    """Add clearly-labelled map-centre proxies only when a region has no city >=15k.
+    """Add clearly-labelled map-centre proxies only when a region has no selected settlement.
 
     These are not invented towns or population counts: they are geometric anchor
     points labelled as approximate regional centres so every region remains clickable.
@@ -410,13 +459,13 @@ def main() -> None:
     all_city_rows = get_city_rows()
     admin2_names = get_admin2_names()
     attribution = [
-        "Regional Elections Addon 0.3.9 — geographic data attribution",
+        "Regional Elections Addon 0.4.0 — geographic data attribution",
         "",
         "Administrative boundaries: geoBoundaries gbOpen (ADM1 for most countries; Italy uses ADM2 for its 20 regions; Greece uses ADM2 for its 13 peripheries).",
         "Per-country source name, source year, licence and source URL are embedded in each geography JSON file.",
         "geoBoundaries API: https://www.geoboundaries.org/api",
         "",
-        "City locations and population estimates are derived from GeoNames cities1000.zip (populated places with population >= 15,000).",
+        "City locations and population estimates are derived from GeoNames cities1000.zip (normally >= 15,000; selected compact countries include places from 7,500).",
         "GeoNames data is licensed under CC-BY 4.0: https://www.geonames.org/",
         "",
     ]
@@ -497,19 +546,20 @@ def main() -> None:
                 outer = [project(float(p[0]), float(p[1]), bounds, size, 24) for p in polygon[0]]
                 if len(outer) >= 3:
                     id_draw.polygon(outer, fill=idx)
-                    line_draw.line(outer + [outer[0]], fill=(226, 235, 242, 215), width=1)
+                    line_draw.line(outer + [outer[0]], fill=(226, 235, 242, 150), width=1)
                 for hole in polygon[1:]:
                     hole_points = [project(float(p[0]), float(p[1]), bounds, size, 24) for p in hole]
                     if len(hole_points) >= 3:
                         id_draw.polygon(hole_points, fill=0)
-                        line_draw.line(hole_points + [hole_points[0]], fill=(226, 235, 242, 120), width=1)
+                        line_draw.line(hole_points + [hole_points[0]], fill=(226, 235, 242, 82), width=1)
 
         prepared = polygons_for_lookup if polygons_for_lookup and all(polygons_for_lookup) else None
         city_candidates = []
         country_iso2 = COUNTRY_ISO2[iso]
         for cc, name, lat, lon, population, geoname_id, admin1_code, admin2_code, feature_code in all_city_rows:
             lon = unwrap_longitude(lon, longitude_start)
-            if cc != country_iso2 or population < 15_000:
+            minimum_population = 7_500 if iso in SMALL_COUNTRY_CODES else 15_000
+            if cc != country_iso2 or population < minimum_population:
                 continue
             if lon < bounds[0] - 0.25 or lon > bounds[2] + 0.25 or lat < bounds[1] - 0.25 or lat > bounds[3] + 0.25:
                 continue
@@ -534,7 +584,7 @@ def main() -> None:
                 "lat": lat,
                 "lon": lon,
             })
-        city_candidates = select_map_cities(city_candidates)
+        city_candidates = select_map_cities(city_candidates, iso)
         city_candidates = add_empty_region_centres(city_candidates, features, bounds, size, iso)
 
         ids.save(MAP_DIR / f"{iso.lower()}_ids.png", optimize=True)
