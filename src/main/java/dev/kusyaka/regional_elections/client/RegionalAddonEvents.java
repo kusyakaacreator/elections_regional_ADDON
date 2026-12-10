@@ -31,6 +31,7 @@ public final class RegionalAddonEvents {
     private static final String DENIAL_LINE_1 = "Вы не можете посмотреть карту,";
     private static final String DENIAL_LINE_2 = "пока не проведёте выборы.";
     private static long denialMessageUntil;
+    private static int menuChoice = 0; // 0 = autonomy elections, 1 = regional election map
 
     private RegionalAddonEvents() {}
 
@@ -90,21 +91,33 @@ public final class RegionalAddonEvents {
         double mouseX = event.getMouseX();
         double mouseY = event.getMouseY();
 
-        // Only the left half is owned by this addon. The right half remains
-        // the untouched native Elections Mod autonomy button.
+        MenuLayout layout = menuLayout(screen);
+        double mouseX = event.getMouseX();
+        double mouseY = event.getMouseY();
         if (!inside(mouseX, mouseY, layout.mapX(), layout.mapY(), layout.mapWidth(), 22)) return;
-
         event.setCanceled(true);
-        if (isParliamentaryElectionActive()) {
-            denialMessageUntil = Util.getMillis() + 4_000L;
+        int leftArrowEnd = layout.mapX() + 28;
+        int rightArrowStart = layout.mapX() + layout.mapWidth() - 28;
+        if (mouseX < leftArrowEnd) {
+            menuChoice = Math.floorMod(menuChoice - 1, 2);
             return;
         }
-        if (!hasElectionAccess(screen)) {
-            denialMessageUntil = Util.getMillis() + 4_000L;
+        if (mouseX >= rightArrowStart) {
+            menuChoice = Math.floorMod(menuChoice + 1, 2);
             return;
         }
-        denialMessageUntil = 0L;
-        Minecraft.getInstance().setScreen(new RegionalMapScreen(screen));
+        if (menuChoice == 1) {
+            if (isParliamentaryElectionActive()) {
+                denialMessageUntil = Util.getMillis() + 4_000L;
+                return;
+            }
+            denialMessageUntil = 0L;
+            Minecraft.getInstance().setScreen(new RegionalMapScreen(screen));
+        } else {
+            // Forward the click directly to the native autonomy widget. This avoids
+            // the overlapping custom hitbox that caused the old button-selection bug.
+            clickNativeAutonomyWidget(screen, layout);
+        }
     }
 
     /**
@@ -117,52 +130,38 @@ public final class RegionalAddonEvents {
         Screen screen = event.getScreen();
         MenuLayout layout = menuLayout(screen);
         GuiGraphics g = event.getGuiGraphics();
-        int mouseX = event.getMouseX();
-        int mouseY = event.getMouseY();
-        boolean parliamentActive = isParliamentaryElectionActive();
-
-        // Cover the main mod's full-width autonomy button before drawing the
-        // two precisely aligned hit areas on top of it.
-        int rowX = layout.mapX();
-        int rowWidth = layout.autonomyVisible()
-                ? layout.autonomyX() + layout.autonomyWidth() - rowX
-                : layout.mapWidth();
-        g.fill(rowX, layout.mapY(), rowX + rowWidth, layout.mapY() + 22, 0xFF172631);
-
-        boolean mapHovered = inside(mouseX, mouseY, layout.mapX(), layout.mapY(), layout.mapWidth(), 22);
-        int mapColor = parliamentActive ? 0xFF343A40 : mapHovered ? 0xFF2E5666 : 0xFF233E4B;
-        g.fill(layout.mapX(), layout.mapY(), layout.mapX() + layout.mapWidth(), layout.mapY() + 22, mapColor);
-        g.fill(layout.mapX(), layout.mapY() + 20, layout.mapX() + layout.mapWidth(), layout.mapY() + 22,
-                parliamentActive ? 0xFF68727A : 0xFF67C6D9);
-        String mapLabel = parliamentActive ? "Карта недоступна" : "Карта выборов →";
+        int mx = event.getMouseX(), my = event.getMouseY();
+        int x = layout.mapX(), y = layout.mapY(), w = layout.mapWidth();
+        g.fill(x, y, x + w, y + 22, 0xFF172631);
+        g.fill(x, y + 20, x + w, y + 22, 0xFF67C6D9);
+        boolean leftHover = inside(mx, my, x, y, 28, 22);
+        boolean rightHover = inside(mx, my, x + w - 28, y, 28, 22);
+        g.fill(x + 1, y + 1, x + 27, y + 20, leftHover ? 0xFF2E5666 : 0xFF233E4B);
+        g.fill(x + w - 27, y + 1, x + w - 1, y + 20, rightHover ? 0xFF2E5666 : 0xFF233E4B);
+        g.drawCenteredString(Minecraft.getInstance().font, "‹", x + 14, y + 5, 0xFFF1F5F7);
+        g.drawCenteredString(Minecraft.getInstance().font, "›", x + w - 14, y + 5, 0xFFF1F5F7);
+        String label = menuChoice == 0 ? "Выборы в автономии" : "Карта выборов";
         g.drawCenteredString(Minecraft.getInstance().font,
-                Minecraft.getInstance().font.plainSubstrByWidth(mapLabel, Math.max(24, layout.mapWidth() - 8)),
-                layout.mapX() + layout.mapWidth() / 2, layout.mapY() + 7,
-                parliamentActive ? 0xFFB2BAC0 : 0xFFF1F5F7);
+                Minecraft.getInstance().font.plainSubstrByWidth(label, Math.max(24, w - 64)),
+                x + w / 2, y + 7, 0xFFF1F5F7);
+    }
 
-        if (layout.autonomyVisible()) {
-            boolean autonomyHovered = inside(mouseX, mouseY, layout.autonomyX(), layout.autonomyY(),
-                    layout.autonomyWidth(), 22);
-            g.fill(layout.autonomyX(), layout.autonomyY(),
-                    layout.autonomyX() + layout.autonomyWidth(), layout.autonomyY() + 22,
-                    autonomyHovered ? 0xFF2E5666 : 0xFF233E4B);
-            g.fill(layout.autonomyX(), layout.autonomyY() + 20,
-                    layout.autonomyX() + layout.autonomyWidth(), layout.autonomyY() + 22, 0xFF67C6D9);
-            String autonomyLabel = "Выборы в автономии";
-            g.drawCenteredString(Minecraft.getInstance().font,
-                    Minecraft.getInstance().font.plainSubstrByWidth(autonomyLabel,
-                            Math.max(24, layout.autonomyWidth() - 8)),
-                    layout.autonomyX() + layout.autonomyWidth() / 2,
-                    layout.autonomyY() + 7, 0xFFF1F5F7);
-            // Thin separator belongs to both button backgrounds and does not
-            // change either native hitbox.
-            g.fill(layout.autonomyX(), layout.autonomyY() + 2,
-                    layout.autonomyX() + 1, layout.autonomyY() + 20, 0xFF67C6D9);
-        }
+    private static void clickNativeAutonomyWidget(Screen screen, MenuLayout layout) {
+        double x = layout.mapX() + layout.mapWidth() / 2.0D;
+        double y = layout.mapY() + 11.0D;
+        try {
+            for (net.minecraft.client.gui.components.events.GuiEventListener child : screen.children()) {
+                if (child instanceof net.minecraft.client.gui.components.AbstractWidget widget
+                        && widget.isMouseOver(x, y)) {
+                    widget.mouseClicked(x, y, 0);
+                    return;
+                }
+            }
+        } catch (RuntimeException ignored) { }
     }
 
     private static MenuLayout menuLayout(Screen screen) {
-        // These values intentionally mirror ElectionsMenuScreen 0.7.3:
+        // These values intentionally mirror the Elections Mod menu row geometry:
         // panelWidth=min(900, screen.width-24), autonomyWidth=min(360,panelWidth-40),
         // autonomyY=panelTop+panelHeight-62, height=22.
         int panelWidth = Math.min(900, screen.width - 24);
@@ -176,11 +175,12 @@ public final class RegionalAddonEvents {
             return new MenuLayout(rowX, rowY, rowWidth, rowX, rowY, rowWidth,
                     false);
         }
-
         int leftWidth = rowWidth / 2;
         int rightX = rowX + leftWidth;
         int rightWidth = rowWidth - leftWidth;
-        return new MenuLayout(rowX, rowY, leftWidth, rightX, rowY, rightWidth,
+        // The carousel owns the full combined row; native autonomy is activated
+        // directly through its widget only when that option is selected.
+        return new MenuLayout(rowX, rowY, rowWidth, rightX, rowY, rightWidth,
                 true);
     }
 
@@ -253,11 +253,9 @@ public final class RegionalAddonEvents {
                 int partyTextX = panelX + 43;
                 int partyTextEnd = partyTextX + Minecraft.getInstance().font.width(partyLine);
                 int supportBarX = panelX + panelW - 142;
-                int blankStart = Math.min(supportBarX - 2, partyTextEnd + 4);
-                int blankEnd = supportBarX - 5;
-                int chipCenter = blankEnd - blankStart >= 10 ? (blankStart + blankEnd) / 2
-                        : Math.max(partyTextX + 8, supportBarX - 10);
-                int chipX = chipCenter - 4;
+                // Align the party colour with the leader portrait marker instead of
+                // placing it in the visually confusing gap near the support bar.
+                int chipX = panelX + 14;
                 int chipY = partyY + 2;
                 g.fill(chipX, chipY, chipX + 8, chipY + 8, 0xFFE8EDF0);
                 g.fill(chipX + 1, chipY + 1, chipX + 7, chipY + 7, color);

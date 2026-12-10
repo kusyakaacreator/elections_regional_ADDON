@@ -721,7 +721,7 @@ public final class RegionalMapScreen extends Screen {
             int secondaryColor = secondary == null ? primaryColor : candidateColor(secondary);
             boolean specialDim = hasSpecialMatch && !specialMatches[i];
             if (specialDim) { primaryColor = 0xFF777F85; secondaryColor = primaryColor; split = false; }
-            regionColors[i] = !liveElection && regional.isEmpty() ? 0xFF777F85 : primaryColor;
+            regionColors[i] = primaryColor;
             paints[i] = new RegionPaint(primaryColor, secondaryColor, splitX, split, specialDim,
                     region.theme() == null ? "grass" : region.theme());
         }
@@ -1300,10 +1300,13 @@ public final class RegionalMapScreen extends Screen {
             }
         }
         if (countedCities == 0 || cityWins.isEmpty()) {
-            // A region without mapped/recorded city results must stay neutral.
-            // Falling back to a synthetic regional score incorrectly awards places
-            // where the player has no city lead (for example, an empty Kaliningrad region).
-            return new RegionOutcome(List.of(), null, null, false,
+            // Never leave a region neutral: when there are no mapped polling cities,
+            // use the national result as a transparent modelled estimate.
+            List<Result> national = nationalResults();
+            if (national.isEmpty()) return new RegionOutcome(List.of(), null, null, false,
+                    mapData == null ? 0 : mapData.width() / 2);
+            Candidate winner = national.get(0).candidate();
+            return new RegionOutcome(national, winner, null, false,
                     mapData == null ? 0 : mapData.width() / 2);
         }
 
@@ -1387,7 +1390,45 @@ public final class RegionalMapScreen extends Screen {
         int seed = Objects.hash(snapshotSeed, secondRoundView ? "runoff" : "first-round",
                 mapData == null ? "" : mapData.iso(), key, candidate.id());
         double normalized = Math.floorMod(seed, 2001) / 1000.0D - 1.0D;
-        return normalized * amplitude;
+        double randomSwing = normalized * amplitude;
+        if (mapData != null && "USA".equalsIgnoreCase(mapData.iso())) {
+            City city = cityForResultKey(key);
+            Region state = city == null ? null : regionById(city.regionId());
+            double lean = state == null ? 0.0D : usStateLean(state.name());
+            int partisan = partisanSide(candidate);
+            randomSwing += lean * partisan;
+        }
+        return randomSwing;
+    }
+
+    private City cityForResultKey(String key) {
+        if (mapData == null || key == null) return null;
+        int marker = key.lastIndexOf("city:");
+        if (marker < 0) return null;
+        try {
+            int id = Integer.parseInt(key.substring(marker + 5));
+            for (City city : mapData.cities()) if (city.id() == id) return city;
+        } catch (NumberFormatException ignored) { }
+        return null;
+    }
+
+    private static int partisanSide(Candidate candidate) {
+        String text = (candidate.party() + " " + candidate.name() + " " + candidate.id()).toLowerCase(Locale.ROOT);
+        if (text.contains("democrat") || text.contains("демократ") || text.contains("blue")) return 1;
+        if (text.contains("republican") || text.contains("республикан") || text.contains("gop") || text.contains("red")) return -1;
+        return 0;
+    }
+
+    /** Approximate state partisan lean: positive favors Democrats, negative Republicans. */
+    private static double usStateLean(String state) {
+        String s = state.toLowerCase(Locale.ROOT);
+        if (List.of("california", "hawaii", "maryland", "massachusetts", "vermont", "new york", "rhode island", "washington", "illinois", "connecticut", "delaware", "oregon", "new jersey").contains(s)) return 0.19D;
+        if (List.of("wyoming", "west virginia", "north dakota", "south dakota", "idaho", "oklahoma", "alabama", "arkansas", "kentucky", "louisiana", "mississippi", "tennessee").contains(s)) return -0.19D;
+        if (List.of("colorado", "new mexico", "virginia", "minnesota", "maine", "new hampshire").contains(s)) return 0.09D;
+        if (List.of("utah", "montana", "missouri", "south carolina", "indiana", "ohio", "iowa", "kansas", "nebraska").contains(s)) return -0.09D;
+        if (List.of("arizona", "georgia", "wisconsin", "pennsylvania", "michigan", "north carolina", "nevada").contains(s)) return 0.025D;
+        if (s.equals("texas") || s.equals("florida")) return -0.035D;
+        return 0.0D;
     }
 
     private int regionColor(int regionIndex) {
