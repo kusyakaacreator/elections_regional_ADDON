@@ -90,10 +90,6 @@ public final class RegionalAddonEvents {
         MenuLayout layout = menuLayout(screen);
         double mouseX = event.getMouseX();
         double mouseY = event.getMouseY();
-
-        MenuLayout layout = menuLayout(screen);
-        double mouseX = event.getMouseX();
-        double mouseY = event.getMouseY();
         if (!inside(mouseX, mouseY, layout.mapX(), layout.mapY(), layout.mapWidth(), 22)) return;
         event.setCanceled(true);
         int leftArrowEnd = layout.mapX() + 28;
