@@ -1132,7 +1132,7 @@ public final class RegionalMapScreen extends Screen {
         g.drawString(font, font.plainSubstrByWidth(footnote, w), x, y + h - 12, 0xFF718894, false);
     }
 
-    /** Estimated turnout is displayed as a model value because Elections Mod 0.7.2
+    /** Estimated turnout is displayed as a model value because Elections Mod 0.7.5
      * does not expose official municipality-level turnout totals to the addon. */
     private double estimatedTurnout(String geographyKey) {
         String iso = mapData == null ? selectedNationKey : mapData.iso();
@@ -1393,19 +1393,20 @@ public final class RegionalMapScreen extends Screen {
     }
 
     /** One canonical colour source for the map, markers and standings. Prefer
-     * the exact 0.7.2 party palette index stored in partyDirectory. */
+     * Elections Mod 0.7.5's public ClientEvents.partyColor(String) resolver. */
     private int candidateColor(Candidate candidate) {
-        String partyKey = candidate.colorKey() == null || candidate.colorKey().isBlank()
-                ? candidate.id() : candidate.colorKey().trim().toLowerCase(Locale.ROOT);
+        String partyId = candidate.colorKey() == null || candidate.colorKey().isBlank()
+                ? candidate.id() : candidate.colorKey().trim();
+        String partyKey = partyId.toLowerCase(Locale.ROOT);
+        CompoundTag directory = readCurrentDirectory();
         int index = candidate.colorIndex();
-        if (index < 0) index = PartyColorUtil.colorIndex(readCurrentDirectory(), partyKey);
+        if (index < 0) index = PartyColorUtil.colorIndex(directory, partyId);
         if (index < 0) index = fallbackColorIndex(partyKey);
-        final int resolvedIndex = index;
-        // Include the index in the cache key: a party can cycle its colour while
-        // the map is open, and the city/region markers must update with its card.
-        String cacheKey = partyKey + "#" + resolvedIndex;
-        return candidateColorCache.computeIfAbsent(cacheKey,
-                ignored -> PartyColorUtil.colorForIndex(resolvedIndex));
+        int resolvedColor = PartyColorUtil.colorForParty(directory, partyId);
+        // Include both the party index and resolved ARGB value in the cache key:
+        // changing a party's assigned colour while the map is open invalidates it.
+        String cacheKey = partyKey + "#" + index + "#" + resolvedColor;
+        return candidateColorCache.computeIfAbsent(cacheKey, ignored -> resolvedColor);
     }
 
     private int fallbackColorIndex(String partyKey) {

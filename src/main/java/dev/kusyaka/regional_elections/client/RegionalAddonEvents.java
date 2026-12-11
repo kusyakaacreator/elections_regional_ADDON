@@ -161,7 +161,7 @@ public final class RegionalAddonEvents {
     }
 
     private static MenuLayout menuLayout(Screen screen) {
-        // These values intentionally mirror ElectionsMenuScreen 0.7.2:
+        // These values intentionally mirror ElectionsMenuScreen 0.7.5:
         // panelWidth=min(900, screen.width-24), autonomyWidth=min(360,panelWidth-40),
         // autonomyY=panelTop+panelHeight-62, height=22.
         int panelWidth = Math.min(900, screen.width - 24);
@@ -186,7 +186,7 @@ public final class RegionalAddonEvents {
     private static boolean hasAutonomyOptions() {
         // Do not infer availability from a currently active election or from a
         // previously selected region: those values can be stale after changing
-        // countries. Elections Mod 0.7.2 publishes the current calendar nation in
+        // countries. Elections Mod 0.7.5 publishes the current calendar nation in
         // partyDirectory and owns the authoritative host-to-autonomy registry.
         try {
             Class<?> events = Class.forName("dev.kusyaka.elections_mod.client.ClientEvents");
@@ -214,7 +214,7 @@ public final class RegionalAddonEvents {
     /**
      * Replace the decorative portrait tiles in the executive candidate list with
      * the party's real Elections Mod colour. The marker uses the exact portrait
-     * rectangle of 0.7.2 (x=panelLeft+10, 30px max) so there are no extra floating
+     * rectangle of 0.7.5 (x=panelLeft+10, 30px max) so there are no extra floating
      * colour cubes between the party label and the support bar.
      */
     private static void drawMainElectionPartyColors(ScreenEvent.Render.Post event) {
@@ -227,7 +227,7 @@ public final class RegionalAddonEvents {
             CompoundTag directory = dir instanceof CompoundTag tag ? tag : new CompoundTag();
             int scroll = readScreenInt(screen, "scrollOffset", 0);
 
-            // Mirror ElectionScreen 0.7.2's panel and list geometry exactly.
+            // Mirror ElectionScreen 0.7.5's panel, list rows and portrait-slot geometry exactly.
             int panelW = Math.min(screen.width - 32, Math.max(320, screen.width * 88 / 100));
             int panelH = Math.min(screen.height - 24, Math.max(216, screen.height * 78 / 100));
             int panelX = (screen.width - panelW) / 2;
@@ -271,9 +271,14 @@ public final class RegionalAddonEvents {
     }
 
     private static int mainPartyColor(String partyId, int colorIndex) {
-        String key = partyId.toLowerCase(java.util.Locale.ROOT);
-        int index = colorIndex;
-        if (index < 0) index = fallbackPartyColorIndex(key);
+        if (partyId != null && !partyId.isBlank()) {
+            try {
+                Class<?> events = Class.forName("dev.kusyaka.elections_mod.client.ClientEvents");
+                Object color = events.getMethod("partyColor", String.class).invoke(null, partyId);
+                if (color instanceof Number number) return number.intValue() | 0xFF000000;
+            } catch (ReflectiveOperationException | RuntimeException ignored) { }
+        }
+        int index = colorIndex < 0 ? fallbackPartyColorIndex(partyId == null ? "" : partyId) : colorIndex;
         try {
             Class<?> palette = Class.forName("dev.kusyaka.elections_mod.data.ParliamentColors");
             Object color = palette.getMethod("color", int.class).invoke(null, index);
@@ -293,7 +298,7 @@ public final class RegionalAddonEvents {
     /**
      * Repaint the central seat diagram after the main mod renders it. The new
      * panel grows into the 10px gutters on each side, so it does not cover the
-     * party cards or their tabs. Seats use the exact 0.7.2 party colour indices.
+     * party cards or their tabs. Seats use the exact 0.7.5 party colour indices.
      */
     private static void drawExpandedParliamentSeatChart(ScreenEvent.Render.Post event) {
         Screen screen = event.getScreen();

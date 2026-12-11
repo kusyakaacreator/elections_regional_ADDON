@@ -17,6 +17,19 @@ public final class PartyColorUtil {
     private PartyColorUtil() {}
 
     public static int colorForParty(CompoundTag directory, String partyId) {
+        // Elections Mod 0.7.5 exposes this exact resolver publicly. Use it first so
+        // candidate labels, city markers, region fills and the main mod's own UI
+        // follow precisely the same party lookup and fallback rules.
+        if (partyId != null) {
+            try {
+                Class<?> events = Class.forName("dev.kusyaka.elections_mod.client.ClientEvents");
+                Object value = events.getMethod("partyColor", String.class).invoke(null, partyId.trim());
+                if (value instanceof Number number) return number.intValue() | 0xFF000000;
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                // Continue with the directory + palette fallback for older or changed APIs.
+            }
+        }
+
         int index = colorIndex(directory, partyId);
         if (index < 0) {
             String key = partyId == null ? "" : partyId.trim().toLowerCase(java.util.Locale.ROOT);
@@ -32,7 +45,7 @@ public final class PartyColorUtil {
             Object color = palette.getMethod("color", int.class).invoke(null, safeIndex);
             if (color instanceof Number number) return number.intValue() | 0xFF000000;
         } catch (ReflectiveOperationException | RuntimeException ignored) {
-            // The embedded fallback palette is byte-for-byte aligned with 0.7.2.
+            // The embedded fallback palette is aligned with the Elections Mod palette.
         }
         return FALLBACK_COLORS[safeIndex];
     }
