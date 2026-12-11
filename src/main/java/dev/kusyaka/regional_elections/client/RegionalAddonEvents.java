@@ -6,7 +6,6 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.Util;
 import net.minecraft.network.chat.Component;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.ListTag;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -31,7 +30,6 @@ public final class RegionalAddonEvents {
     private static final String DENIAL_LINE_1 = "Вы не можете посмотреть карту,";
     private static final String DENIAL_LINE_2 = "пока не проведёте выборы.";
     private static long denialMessageUntil;
-    private static int menuChoice = 0; // 0 = autonomy elections, 1 = regional election map
 
     private RegionalAddonEvents() {}
 
@@ -90,30 +88,22 @@ public final class RegionalAddonEvents {
         MenuLayout layout = menuLayout(screen);
         double mouseX = event.getMouseX();
         double mouseY = event.getMouseY();
+
+        // Only the left half is owned by this addon. The right half remains
+        // the untouched native Elections Mod autonomy button.
         if (!inside(mouseX, mouseY, layout.mapX(), layout.mapY(), layout.mapWidth(), 22)) return;
+
         event.setCanceled(true);
-        int leftArrowEnd = layout.mapX() + 28;
-        int rightArrowStart = layout.mapX() + layout.mapWidth() - 28;
-        if (mouseX < leftArrowEnd) {
-            menuChoice = Math.floorMod(menuChoice - 1, 2);
+        if (isParliamentaryElectionActive()) {
+            denialMessageUntil = Util.getMillis() + 4_000L;
             return;
         }
-        if (mouseX >= rightArrowStart) {
-            menuChoice = Math.floorMod(menuChoice + 1, 2);
+        if (!hasElectionAccess(screen)) {
+            denialMessageUntil = Util.getMillis() + 4_000L;
             return;
         }
-        if (menuChoice == 1) {
-            if (isParliamentaryElectionActive()) {
-                denialMessageUntil = Util.getMillis() + 4_000L;
-                return;
-            }
-            denialMessageUntil = 0L;
-            Minecraft.getInstance().setScreen(new RegionalMapScreen(screen));
-        } else {
-            // Forward the click directly to the native autonomy widget. This avoids
-            // the overlapping custom hitbox that caused the old button-selection bug.
-            clickNativeAutonomyWidget(screen, layout);
-        }
+        denialMessageUntil = 0L;
+        Minecraft.getInstance().setScreen(new RegionalMapScreen(screen));
     }
 
     /**
@@ -126,38 +116,52 @@ public final class RegionalAddonEvents {
         Screen screen = event.getScreen();
         MenuLayout layout = menuLayout(screen);
         GuiGraphics g = event.getGuiGraphics();
-        int mx = event.getMouseX(), my = event.getMouseY();
-        int x = layout.mapX(), y = layout.mapY(), w = layout.mapWidth();
-        g.fill(x, y, x + w, y + 22, 0xFF172631);
-        g.fill(x, y + 20, x + w, y + 22, 0xFF67C6D9);
-        boolean leftHover = inside(mx, my, x, y, 28, 22);
-        boolean rightHover = inside(mx, my, x + w - 28, y, 28, 22);
-        g.fill(x + 1, y + 1, x + 27, y + 20, leftHover ? 0xFF2E5666 : 0xFF233E4B);
-        g.fill(x + w - 27, y + 1, x + w - 1, y + 20, rightHover ? 0xFF2E5666 : 0xFF233E4B);
-        g.drawCenteredString(Minecraft.getInstance().font, "‹", x + 14, y + 5, 0xFFF1F5F7);
-        g.drawCenteredString(Minecraft.getInstance().font, "›", x + w - 14, y + 5, 0xFFF1F5F7);
-        String label = menuChoice == 0 ? "Выборы в автономии" : "Карта выборов";
-        g.drawCenteredString(Minecraft.getInstance().font,
-                Minecraft.getInstance().font.plainSubstrByWidth(label, Math.max(24, w - 64)),
-                x + w / 2, y + 7, 0xFFF1F5F7);
-    }
+        int mouseX = event.getMouseX();
+        int mouseY = event.getMouseY();
+        boolean parliamentActive = isParliamentaryElectionActive();
 
-    private static void clickNativeAutonomyWidget(Screen screen, MenuLayout layout) {
-        double x = layout.mapX() + layout.mapWidth() / 2.0D;
-        double y = layout.mapY() + 11.0D;
-        try {
-            for (net.minecraft.client.gui.components.events.GuiEventListener child : screen.children()) {
-                if (child instanceof net.minecraft.client.gui.components.AbstractWidget widget
-                        && widget.isMouseOver(x, y)) {
-                    widget.mouseClicked(x, y, 0);
-                    return;
-                }
-            }
-        } catch (RuntimeException ignored) { }
+        // Cover the main mod's full-width autonomy button before drawing the
+        // two precisely aligned hit areas on top of it.
+        int rowX = layout.mapX();
+        int rowWidth = layout.autonomyVisible()
+                ? layout.autonomyX() + layout.autonomyWidth() - rowX
+                : layout.mapWidth();
+        g.fill(rowX, layout.mapY(), rowX + rowWidth, layout.mapY() + 22, 0xFF172631);
+
+        boolean mapHovered = inside(mouseX, mouseY, layout.mapX(), layout.mapY(), layout.mapWidth(), 22);
+        int mapColor = parliamentActive ? 0xFF343A40 : mapHovered ? 0xFF2E5666 : 0xFF233E4B;
+        g.fill(layout.mapX(), layout.mapY(), layout.mapX() + layout.mapWidth(), layout.mapY() + 22, mapColor);
+        g.fill(layout.mapX(), layout.mapY() + 20, layout.mapX() + layout.mapWidth(), layout.mapY() + 22,
+                parliamentActive ? 0xFF68727A : 0xFF67C6D9);
+        String mapLabel = parliamentActive ? "Карта недоступна" : "Карта выборов →";
+        g.drawCenteredString(Minecraft.getInstance().font,
+                Minecraft.getInstance().font.plainSubstrByWidth(mapLabel, Math.max(24, layout.mapWidth() - 8)),
+                layout.mapX() + layout.mapWidth() / 2, layout.mapY() + 7,
+                parliamentActive ? 0xFFB2BAC0 : 0xFFF1F5F7);
+
+        if (layout.autonomyVisible()) {
+            boolean autonomyHovered = inside(mouseX, mouseY, layout.autonomyX(), layout.autonomyY(),
+                    layout.autonomyWidth(), 22);
+            g.fill(layout.autonomyX(), layout.autonomyY(),
+                    layout.autonomyX() + layout.autonomyWidth(), layout.autonomyY() + 22,
+                    autonomyHovered ? 0xFF2E5666 : 0xFF233E4B);
+            g.fill(layout.autonomyX(), layout.autonomyY() + 20,
+                    layout.autonomyX() + layout.autonomyWidth(), layout.autonomyY() + 22, 0xFF67C6D9);
+            String autonomyLabel = "Выборы в автономии";
+            g.drawCenteredString(Minecraft.getInstance().font,
+                    Minecraft.getInstance().font.plainSubstrByWidth(autonomyLabel,
+                            Math.max(24, layout.autonomyWidth() - 8)),
+                    layout.autonomyX() + layout.autonomyWidth() / 2,
+                    layout.autonomyY() + 7, 0xFFF1F5F7);
+            // Thin separator belongs to both button backgrounds and does not
+            // change either native hitbox.
+            g.fill(layout.autonomyX(), layout.autonomyY() + 2,
+                    layout.autonomyX() + 1, layout.autonomyY() + 20, 0xFF67C6D9);
+        }
     }
 
     private static MenuLayout menuLayout(Screen screen) {
-        // These values intentionally mirror the Elections Mod menu row geometry:
+        // These values intentionally mirror ElectionsMenuScreen 0.7.2:
         // panelWidth=min(900, screen.width-24), autonomyWidth=min(360,panelWidth-40),
         // autonomyY=panelTop+panelHeight-62, height=22.
         int panelWidth = Math.min(900, screen.width - 24);
@@ -171,34 +175,35 @@ public final class RegionalAddonEvents {
             return new MenuLayout(rowX, rowY, rowWidth, rowX, rowY, rowWidth,
                     false);
         }
+
         int leftWidth = rowWidth / 2;
         int rightX = rowX + leftWidth;
         int rightWidth = rowWidth - leftWidth;
-        // The carousel owns the full combined row; native autonomy is activated
-        // directly through its widget only when that option is selected.
-        return new MenuLayout(rowX, rowY, rowWidth, rightX, rowY, rightWidth,
+        return new MenuLayout(rowX, rowY, leftWidth, rightX, rowY, rightWidth,
                 true);
     }
 
     private static boolean hasAutonomyOptions() {
+        // Do not infer availability from a currently active election or from a
+        // previously selected region: those values can be stale after changing
+        // countries. Elections Mod 0.7.2 publishes the current calendar nation in
+        // partyDirectory and owns the authoritative host-to-autonomy registry.
         try {
             Class<?> events = Class.forName("dev.kusyaka.elections_mod.client.ClientEvents");
-            if (readStaticBoolean(events, "autonomyElectionActive")) return true;
-            Object region = events.getField("autonomyRegion").get(null);
-            if (region != null && !String.valueOf(region).isBlank()) return true;
-            return hasItems(events, "autonomyCandidates")
-                    || hasItems(events, "autonomySwitchableRegions")
-                    || hasItems(events, "independentRegions");
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
-            return false;
-        }
-    }
+            Object value = events.getField("partyDirectory").get(null);
+            if (!(value instanceof CompoundTag directory)) return false;
+            String nationKey = directory.getString("nation").trim();
+            if (nationKey.isEmpty()) return false;
 
-    private static boolean hasItems(Class<?> type, String fieldName) {
-        try {
-            Object value = type.getField(fieldName).get(null);
-            return value instanceof List<?> list && !list.isEmpty();
+            Class<?> nationType = Class.forName("dev.kusyaka.elections_mod.data.PoliticalData$Nation");
+            @SuppressWarnings({"rawtypes", "unchecked"})
+            Object nation = Enum.valueOf((Class) nationType, nationKey);
+            Class<?> autonomyData = Class.forName("dev.kusyaka.elections_mod.world.AutonomyElectionData");
+            Object optional = autonomyData.getMethod("forHostNation", nationType).invoke(null, nation);
+            return optional instanceof java.util.Optional<?> result && result.isPresent();
         } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // Fail closed: countries without a verified autonomy entry do not get
+            // an autonomy button, and stale network state cannot make it reappear.
             return false;
         }
     }
@@ -206,7 +211,12 @@ public final class RegionalAddonEvents {
     private record MenuLayout(int mapX, int mapY, int mapWidth, int autonomyX, int autonomyY,
                               int autonomyWidth, boolean autonomyVisible) {}
 
-    /** Draw the main-mod party palette chip before each candidate's party label. */
+    /**
+     * Replace the decorative portrait tiles in the executive candidate list with
+     * the party's real Elections Mod colour. The marker uses the exact portrait
+     * rectangle of 0.7.2 (x=panelLeft+10, 30px max) so there are no extra floating
+     * colour cubes between the party label and the support bar.
+     */
     private static void drawMainElectionPartyColors(ScreenEvent.Render.Post event) {
         Screen screen = event.getScreen();
         try {
@@ -215,46 +225,37 @@ public final class RegionalAddonEvents {
             if (!(value instanceof List<?> candidates) || candidates.isEmpty()) return;
             Object dir = events.getField("partyDirectory").get(null);
             CompoundTag directory = dir instanceof CompoundTag tag ? tag : new CompoundTag();
-            int age = readScreenInt(screen, "age", 0);
             int scroll = readScreenInt(screen, "scrollOffset", 0);
 
-            int panelW = Math.max(320, Math.min(screen.width - 32, screen.width * 88 / 100));
-            int panelH = Math.max(216, Math.min(screen.height - 24, screen.height * 78 / 100));
+            // Mirror ElectionScreen 0.7.2's panel and list geometry exactly.
+            int panelW = Math.min(screen.width - 32, Math.max(320, screen.width * 88 / 100));
+            int panelH = Math.min(screen.height - 24, Math.max(216, screen.height * 78 / 100));
             int panelX = (screen.width - panelW) / 2;
             int panelY = (screen.height - panelH) / 2;
             int listTop = panelY + 36;
             int visible = Math.min(6, candidates.size());
             int listBottom = panelY + panelH - 22;
             int rowHeight = visible == 0 ? 0 : Math.max(1, (listBottom - listTop) / visible);
-            int labelHeight = Math.max(8, Math.min(11, (rowHeight - 2) / 3));
-            int maxScroll = Math.max(0, candidates.size() - visible);
-            scroll = Math.max(0, Math.min(maxScroll, scroll));
+            scroll = Math.max(0, Math.min(Math.max(0, candidates.size() - visible), scroll));
 
             GuiGraphics g = event.getGuiGraphics();
             for (int visibleIndex = 0; visibleIndex < visible; visibleIndex++) {
                 Object candidate = candidates.get(visibleIndex + scroll);
                 String partyId = String.valueOf(candidate.getClass().getMethod("party").invoke(candidate));
                 if (partyId.isBlank() || partyId.equals("null")) continue;
-                int colorIndex = partyColorIndex(directory, partyId);
-                int color = mainPartyColor(partyId, colorIndex);
+
+                int color = PartyColorUtil.colorForParty(directory, partyId);
                 int rowY = listTop + visibleIndex * rowHeight;
-                int labelY = rowY + Math.max(0, (rowHeight - 3 * labelHeight) / 2);
-                int partyY = labelY + 2 * labelHeight;
-                String partyName = partyId;
-                try {
-                    Object display = events.getMethod("partyDisplayName", String.class).invoke(null, partyId);
-                    if (display instanceof Component component) partyName = component.getString();
-                } catch (ReflectiveOperationException | RuntimeException ignored) { }
-                String partyLine = Component.translatable("election.elections_mod.party", Component.literal(partyName)).getString();
-                int partyTextX = panelX + 43;
-                int partyTextEnd = partyTextX + Minecraft.getInstance().font.width(partyLine);
-                int supportBarX = panelX + panelW - 142;
-                // Align the party colour with the leader portrait marker instead of
-                // placing it in the visually confusing gap near the support bar.
-                int chipX = panelX + 14;
-                int chipY = partyY + 2;
-                g.fill(chipX, chipY, chipX + 8, chipY + 8, 0xFFE8EDF0);
-                g.fill(chipX + 1, chipY + 1, chipX + 7, chipY + 7, color);
+                int tileSize = Math.min(30, Math.max(16, rowHeight - 4));
+                int tileX = panelX + 10;
+                int tileY = rowY + (rowHeight - tileSize) / 2;
+
+                // Opaque border covers the main mod's portrait tile completely;
+                // the interior is a single, unambiguous party-colour swatch.
+                g.fill(tileX - 1, tileY - 1, tileX + tileSize + 1, tileY + tileSize + 1, 0xFF0C151D);
+                g.fill(tileX, tileY, tileX + tileSize, tileY + tileSize, color);
+                g.fill(tileX, tileY, tileX + tileSize, tileY + 1, 0x55FFFFFF);
+                g.fill(tileX, tileY, tileX + 1, tileY + tileSize, 0x33202A33);
             }
         } catch (ReflectiveOperationException | RuntimeException ignored) {
             // Keep the original Elections Mod screen fully functional if its UI changes.
@@ -267,17 +268,6 @@ public final class RegionalAddonEvents {
             field.setAccessible(true);
             return field.getInt(screen);
         } catch (ReflectiveOperationException | RuntimeException ignored) { return fallback; }
-    }
-
-    private static int partyColorIndex(CompoundTag directory, String partyId) {
-        ListTag parties = directory.getList("parties", 10);
-        for (int i = 0; i < parties.size(); i++) {
-            CompoundTag party = parties.getCompound(i);
-            if (partyId.trim().equalsIgnoreCase(party.getString("id").trim())) {
-                return party.contains("parliamentColor") ? Math.floorMod(party.getInt("parliamentColor"), 24) : -1;
-            }
-        }
-        return -1;
     }
 
     private static int mainPartyColor(String partyId, int colorIndex) {

@@ -55,11 +55,6 @@ public final class RegionalMapScreen extends Screen {
             Map.entry("AZERBAIJAN", "AZE"), Map.entry("MONTENEGRO", "MNE"),
             Map.entry("CANADA", "CAN"), Map.entry("PAPUA_NEW_GUINEA", "PNG")
     );
-    private static final int[] PARLIAMENT_COLORS = {
-            0xFF4EA5D9, 0xFFE16A6A, 0xFF70B77E, 0xFFB18BD2,
-            0xFFE1B85A, 0xFF56B8AE, 0xFFCE83B5, 0xFF9AA7B5,
-            0xFFE58B4C, 0xFF8799E3, 0xFFB5A642, 0xFF6FA1A1
-    };
     private static final DateTimeFormatter ELECTION_DATE_FORMAT = DateTimeFormatter.ofPattern("dd.MM.uuuu", Locale.ROOT);
     private static final double MIN_ZOOM = 0.88D;
     private static final double MAX_ZOOM = 24.0D;
@@ -721,7 +716,7 @@ public final class RegionalMapScreen extends Screen {
             int secondaryColor = secondary == null ? primaryColor : candidateColor(secondary);
             boolean specialDim = hasSpecialMatch && !specialMatches[i];
             if (specialDim) { primaryColor = 0xFF777F85; secondaryColor = primaryColor; split = false; }
-            regionColors[i] = primaryColor;
+            regionColors[i] = !liveElection && regional.isEmpty() ? 0xFF777F85 : primaryColor;
             paints[i] = new RegionPaint(primaryColor, secondaryColor, splitX, split, specialDim,
                     region.theme() == null ? "grass" : region.theme());
         }
@@ -946,10 +941,12 @@ public final class RegionalMapScreen extends Screen {
             int markerColor = leader == null ? 0xFFE5EDF2 : candidateColor(leader);
             if (liveElection && leader != null) drawMapCandidateHead(g, leader, cityX, cityY, markerColor,
                     city.mapRole().startsWith("REGIONAL_CENTER") ? 17 : 14);
-            else g.fill(cityX - 3, cityY - 3, cityX + 4, cityY + 4,
-                    liveElection ? markerColor : 0xFFB7C0C6);
-            g.fill(cityX - 2, cityY - 2, cityX + 3, cityY + 3, 0xFFFFFFFF);
-            g.fill(cityX - 1, cityY - 1, cityX + 2, cityY + 2, markerColor);
+            // A compact, solid party-colour square. The old white inner layers
+            // washed pale palette colours into near-white and made city markers
+            // look unrelated to the candidate's party swatch.
+            int cityMarkerColor = liveElection && leader != null ? markerColor : 0xFFB7C0C6;
+            g.fill(cityX - 5, cityY - 5, cityX + 5, cityY + 5, 0xFF0D1720);
+            g.fill(cityX - 4, cityY - 4, cityX + 4, cityY + 4, cityMarkerColor);
 
             boolean administrativeSeat = city.capital() || city.districtCenter()
                     || city.mapRole().startsWith("REGIONAL_CENTER")
@@ -1300,13 +1297,10 @@ public final class RegionalMapScreen extends Screen {
             }
         }
         if (countedCities == 0 || cityWins.isEmpty()) {
-            // Never leave a region neutral: when there are no mapped polling cities,
-            // use the national result as a transparent modelled estimate.
-            List<Result> national = nationalResults();
-            if (national.isEmpty()) return new RegionOutcome(List.of(), null, null, false,
-                    mapData == null ? 0 : mapData.width() / 2);
-            Candidate winner = national.get(0).candidate();
-            return new RegionOutcome(national, winner, null, false,
+            // A region without mapped/recorded city results must stay neutral.
+            // Falling back to a synthetic regional score incorrectly awards places
+            // where the player has no city lead (for example, an empty Kaliningrad region).
+            return new RegionOutcome(List.of(), null, null, false,
                     mapData == null ? 0 : mapData.width() / 2);
         }
 
@@ -1390,45 +1384,7 @@ public final class RegionalMapScreen extends Screen {
         int seed = Objects.hash(snapshotSeed, secondRoundView ? "runoff" : "first-round",
                 mapData == null ? "" : mapData.iso(), key, candidate.id());
         double normalized = Math.floorMod(seed, 2001) / 1000.0D - 1.0D;
-        double randomSwing = normalized * amplitude;
-        if (mapData != null && "USA".equalsIgnoreCase(mapData.iso())) {
-            City city = cityForResultKey(key);
-            Region state = city == null ? null : regionById(city.regionId());
-            double lean = state == null ? 0.0D : usStateLean(state.name());
-            int partisan = partisanSide(candidate);
-            randomSwing += lean * partisan;
-        }
-        return randomSwing;
-    }
-
-    private City cityForResultKey(String key) {
-        if (mapData == null || key == null) return null;
-        int marker = key.lastIndexOf("city:");
-        if (marker < 0) return null;
-        try {
-            int id = Integer.parseInt(key.substring(marker + 5));
-            for (City city : mapData.cities()) if (city.id() == id) return city;
-        } catch (NumberFormatException ignored) { }
-        return null;
-    }
-
-    private static int partisanSide(Candidate candidate) {
-        String text = (candidate.party() + " " + candidate.name() + " " + candidate.id()).toLowerCase(Locale.ROOT);
-        if (text.contains("democrat") || text.contains("демократ") || text.contains("blue")) return 1;
-        if (text.contains("republican") || text.contains("республикан") || text.contains("gop") || text.contains("red")) return -1;
-        return 0;
-    }
-
-    /** Approximate state partisan lean: positive favors Democrats, negative Republicans. */
-    private static double usStateLean(String state) {
-        String s = state.toLowerCase(Locale.ROOT);
-        if (List.of("california", "hawaii", "maryland", "massachusetts", "vermont", "new york", "rhode island", "washington", "illinois", "connecticut", "delaware", "oregon", "new jersey").contains(s)) return 0.19D;
-        if (List.of("wyoming", "west virginia", "north dakota", "south dakota", "idaho", "oklahoma", "alabama", "arkansas", "kentucky", "louisiana", "mississippi", "tennessee").contains(s)) return -0.19D;
-        if (List.of("colorado", "new mexico", "virginia", "minnesota", "maine", "new hampshire").contains(s)) return 0.09D;
-        if (List.of("utah", "montana", "missouri", "south carolina", "indiana", "ohio", "iowa", "kansas", "nebraska").contains(s)) return -0.09D;
-        if (List.of("arizona", "georgia", "wisconsin", "pennsylvania", "michigan", "north carolina", "nevada").contains(s)) return 0.025D;
-        if (s.equals("texas") || s.equals("florida")) return -0.035D;
-        return 0.0D;
+        return normalized * amplitude;
     }
 
     private int regionColor(int regionIndex) {
@@ -1441,16 +1397,15 @@ public final class RegionalMapScreen extends Screen {
     private int candidateColor(Candidate candidate) {
         String partyKey = candidate.colorKey() == null || candidate.colorKey().isBlank()
                 ? candidate.id() : candidate.colorKey().trim().toLowerCase(Locale.ROOT);
-        return candidateColorCache.computeIfAbsent(partyKey, key -> {
-            int index = candidate.colorIndex();
-            if (index < 0) index = fallbackColorIndex(key);
-            try {
-                Class<?> palette = Class.forName("dev.kusyaka.elections_mod.data.ParliamentColors");
-                Object rgb = palette.getMethod("color", int.class).invoke(null, index);
-                if (rgb instanceof Number number) return number.intValue() | 0xFF000000;
-            } catch (ReflectiveOperationException | RuntimeException ignored) { }
-            return PARLIAMENT_COLORS[Math.floorMod(index, PARLIAMENT_COLORS.length)];
-        });
+        int index = candidate.colorIndex();
+        if (index < 0) index = PartyColorUtil.colorIndex(readCurrentDirectory(), partyKey);
+        if (index < 0) index = fallbackColorIndex(partyKey);
+        final int resolvedIndex = index;
+        // Include the index in the cache key: a party can cycle its colour while
+        // the map is open, and the city/region markers must update with its card.
+        String cacheKey = partyKey + "#" + resolvedIndex;
+        return candidateColorCache.computeIfAbsent(cacheKey,
+                ignored -> PartyColorUtil.colorForIndex(resolvedIndex));
     }
 
     private int fallbackColorIndex(String partyKey) {
@@ -1472,15 +1427,7 @@ public final class RegionalMapScreen extends Screen {
     }
 
     private static int partyColorIndex(CompoundTag directory, String partyId) {
-        if (directory == null || partyId == null || partyId.isBlank()) return -1;
-        ListTag parties = directory.getList("parties", 10);
-        for (int i = 0; i < parties.size(); i++) {
-            CompoundTag party = parties.getCompound(i);
-            if (partyId.trim().equalsIgnoreCase(party.getString("id").trim())) {
-                return party.contains("parliamentColor") ? Math.floorMod(party.getInt("parliamentColor"), 24) : -1;
-            }
-        }
-        return -1;
+        return PartyColorUtil.colorIndex(directory, partyId);
     }
 
     private ResourceLocation portraitTexture(Candidate candidate) {
